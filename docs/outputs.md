@@ -49,10 +49,11 @@ utrcalling version, the commands that made it (as typed, the first one making
 the matrix), what it holds (`matrix`: `raw_sizes`, `peaks`, `fractions`,
 `mean_sizes` or `length_index`), and the settings needed to read it: the
 protocol, the `summarization_level`, `utr_end` (where its sizes count from:
-`three_prime` or `five_prime`), the peak calling (`peak_caller`, `kernel`,
-`bandwidth`, and the `bandwidth_scores` of `-b optimize`), how cells were
-summed into units (`pseudobulk_by`, `pseudobulk_bins`) and the mapping
-summary. The `qc` commands read it.
+`three_prime` or `five_prime`), how duplicates were removed
+(`dedup_strategy`, and the `umi_length` of the protocols that take one), the
+peak calling (`peak_caller`, `kernel`, `bandwidth`, and the `bandwidth_scores`
+of `-b optimize`), how cells were summed into units (`pseudobulk_by`,
+`pseudobulk_bins`) and the mapping summary. The `qc` commands read it.
 
 ```python
 sites.uns["utrcalling"]["commands"]
@@ -74,9 +75,9 @@ molecules it kept:
 | `unmapped`, `other_mate`, `not_proper_pair` | Skipped: unmapped, the mate the protocol does not use, or not in a proper pair |
 | `duplicate_flag`, `secondary` | Skipped: marked as duplicates in the BAM file, or not the primary alignment |
 | `wrong_strand`, `no_aligned_bases`, `outside_utr` | Skipped: on the strand the protocol excludes, without aligned bases, or with their UTR end outside the UTR |
-| `no_barcode`, `no_umi` | Skipped: without a cell barcode or a UMI |
+| `no_barcode`, `no_umi` | Skipped: without a cell barcode, or without a UMI the protocol can read (only A, C, G, T and N, and `--umi-length` nt long) |
 | `reads` | Kept, each at a UTR size (`clamped_to_utr_end` of them placed at the UTR's end) |
-| `molecules` | Left after removing UMI duplicates (or the second mate of each fragment) |
+| `molecules` | Left after removing UMI duplicates (see `--dedup-strategy`), or the second mate of each fragment |
 | `molecules_after_merge` | After merging the samples (`-m intersection` keeps the UTRs all samples have) |
 | `molecules_after_size_filter` | After removing UTR sizes below 2 (3' protocols) |
 | `molecules_in_cell_list` | In the cells of the annotation file (10x) |

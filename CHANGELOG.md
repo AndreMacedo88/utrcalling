@@ -3,6 +3,43 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [Unreleased]
+
+### Added
+
+- **Bulk 5' libraries with UMIs in the read names: `-p bulk_5prime`.** One
+  BAM file per sample, paired-end, read 1 starting at the RNA's 5' end, the
+  UMI at the end of the read name (`<read id>_<UMI>`, as `umi_tools extract`
+  writes it), of any length. Duplicates are removed per 5' end, and the
+  observations are the annotation's sample IDs.
+- **`--dedup-strategy` (`run`, `map-reads`)**: how to remove the duplicates of a
+  molecule by its UMI. `position`, new, keeps one read per cell (or sample),
+  UMI and position, so that molecules of a UTR that got the same UMI by chance
+  count apart. Bulk libraries need it: a sample's UTR can hold more molecules
+  than there are UMIs (65,536 of 8 nt), and with one UMI per UTR, a UTR of
+  20,000 molecules kept about 17,200 of them. `keep_first` and `keep_max`
+  stay the defaults of the protocols that had them.
+- **`--umi-length` (`run`, `map-reads`)**: the length of the UMIs, for the
+  protocols that read them from the read name or after a tag
+  (`smart-seq_cap`, `smart-seq_cap-readname`: 8 by default, as before;
+  `bulk_5prime`: any), or `any`. Reads whose UMI has another length are
+  skipped and counted as `no_umi` in the mapping summary, with a warning when
+  they are most of the reads.
+- Count matrices record how duplicates were removed (`dedup_strategy`, and
+  `umi_length` for the protocols that take one) in `.uns["utrcalling"]`, also
+  when `count` reads stored read mappings.
+
+### Fixed
+
+- `smart-seq_cap-readname` stopped the run at the first read whose UMI was not
+  8 nt long (an `AssertionError`), or whose name had no `_` (an `IndexError`).
+  Such reads are now skipped and counted as `no_umi`. Neither protocol checks
+  UMIs with `assert` any more, which `python -O` leaves out.
+- `smart-seq_cap-readname` takes the UMI from the last `_`-separated field of
+  the read name, as UMI-tools writes it, instead of the second: read IDs that
+  contain `_` gave a wrong UMI. Names of the form `<read id>_<UMI>` give the
+  same results as before.
+
 ## [5.3.0] - 2026-11-25
 
 Statistics: `utrcalling stats site-usage` tests differential site usage with

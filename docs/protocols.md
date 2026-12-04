@@ -15,13 +15,42 @@ sequencing protocol, given with `--protocol-platform` (`-p`) and
 | `5prime10x` | 5' single-cell, 10x Chromium | Read 1 | Yes | keep first | `CB` and `UB` tags. Version 1. |
 | `smartseq` | 3' single-cell, modified Smart-seq3 | Read 1 | Yes | keep first | An extended Read 1 reaches the 3' end of the UTR. |
 | `standard_smartseq` | 3' single-cell, standard Smart-seq3 | Any | No | none | One BAM per cell. Reads from both strands; the read's base furthest toward the polyA counts. |
-| `smart-seq_cap` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | One BAM per sample. |
-| `smart-seq_cap-readname` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | UMIs in the read names. |
+| `smart-seq_cap` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | One BAM per sample. The UMI: the 8 nt (`--umi-length`) after the tag `ATTGCGCAATG`. |
+| `smart-seq_cap-readname` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | UMIs at the end of the read names, `<read id>_<UMI>`, 8 nt long (`--umi-length`). |
+| `bulk_5prime` | Bulk 5' libraries, such as Cap-seq, with UMIs in the read names | Read 1 | Yes | position | One BAM per sample, paired-end, read 1 starting at the RNA's 5' end. The UMI at the end of the read name, `<read id>_<UMI>`, as `umi_tools extract` writes it, of any length (or `--umi-length`). Duplicates are removed per 5' end (see below). |
 | `truseq` | Stranded bulk RNA-seq (TruSeq Stranded mRNA) | Any | No | none | One BAM per sample, single- or paired-end. `--strandedness` `reverse` (default, right for dUTP libraries), `forward` or `unstranded`. |
 | `bulk_pe` | Unstranded paired-end bulk RNA-seq (TruSeq RNA v2) | Any | No | fragment | One BAM per sample. Counts each fragment once, at its base furthest toward the polyA, which reaches further into the UTR than one mate. |
 
 `--protocol-version` is 3 by default; `5prime10x` needs 1, and the bulk
 protocols take any.
+
+### UMIs and duplicates
+
+PCR makes many reads of each molecule. Protocols with UMIs keep one read per
+molecule, and `--dedup-strategy` chooses which reads are copies of one molecule:
+
+- `keep_first`: the reads of a cell (or sample) with the same UMI in a UTR
+  are one molecule, and the first read in the BAM file stands for it.
+- `keep_max`: the same, but the read that reaches furthest into the UTR
+  stands for it (the default of `standard_10x`, whose reads stop short of the
+  molecule's end).
+- `position`: the reads of a cell (or sample) with the same UMI *at the same
+  position* are one molecule.
+
+One UMI per UTR suits single cells, which hold few molecules of each UTR. A
+sample of a bulk library can hold more molecules of a UTR than there are UMIs
+(4^8 = 65,536 of 8 nt, 16,384 of 7 nt), and molecules that get the same UMI by
+chance then count as one: of 20,000 molecules in one UTR, 17,236 would be left
+with 8-nt UMIs, 11,550 with 7-nt ones. `position` counts such molecules apart
+when they start (5' data) or end (3' data) at different positions, as
+`bulk_5prime` does by default. Molecules at the same position that share a UMI
+still count once: a position with U distinct UMIs holds about −M ln(1 − U/M) of
+them (M, the possible UMIs), 1,008 for 1,000 UMIs of 8 nt.
+
+`smart-seq_cap`, `smart-seq_cap-readname` and `bulk_5prime` take the UMI's
+length, `--umi-length` (`any` for any length). Reads without a UMI of that
+length are skipped and counted as `no_umi` in the mapping summary (see
+[](outputs.md)); utrcalling warns when that is most of them.
 
 The standard protocols (`standard_10x`, `standard_smartseq`, and the bulk
 ones) do not read the UTR's end directly: their reads stop somewhere in the
@@ -51,7 +80,7 @@ utrcalling finds its columns by their names, in any case:
   the cells to keep. Reads of other barcodes are left out.
 - **A column whose name contains `sample_id`**, for the protocols with one BAM
   file per cell or sample (`smartseq`, `standard_smartseq`, `smart-seq_cap`,
-  `smart-seq_cap-readname`, `truseq`, `bulk_pe`): an ID that appears in the
+  `smart-seq_cap-readname`, `truseq`, `bulk_pe`, `bulk_5prime`): an ID that appears in the
   path of its BAM file, such as `S1` for `aligned/S1.bam` or
   `S1/Aligned.sortedByCoord.out.bam`. Each must match one BAM file.
 - **A column whose name contains `batch`**, optional: the batch (or sample) of
@@ -104,6 +133,10 @@ utrcalling run genes.gtf.gz -a aligned/S1.bam aligned/S2.bam -A samples.csv \
 # 5' Cap-seq: the 5' UTRs
 utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
     -p smart-seq_cap -f five_prime_utr -r -o capseq.h5ad
+
+# Bulk 5' library with 7-nt UMIs in the read names, duplicates per 5' end
+utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
+    -p bulk_5prime --umi-length 7 -f five_prime_utr -r -o tss.h5ad
 ```
 
 The options that matter most:
@@ -118,6 +151,8 @@ The options that matter most:
 | `-b optimize`, `--candidates`, `--score`, `--genome`, `--known-sites` | Choose the bandwidth (and the kernel): score each candidate setting by its sites (see `qc score-bandwidths`) and use the best. |
 | `--peak-caller` | The method that calls peaks: `kde` (default), or one that a plugin adds. |
 | `--strandedness` | Library strandedness for `truseq`: `reverse` (default), `forward`, or `unstranded`. |
+| `--umi-length` | Length of the UMIs in nt, or `any`, for the protocols that read them from the read name or after a tag. |
+| `--dedup-strategy` | How to remove duplicates by UMI: `keep_first`, `keep_max` or `position` (see above). The default depends on the protocol. |
 | `--batch-merge-method / -m` | How to merge batches: `union` or `intersection`. |
 | `--store-intermediate / -i` | Save intermediate files for resumable workflows. |
 | `--label-batches / -L` | `true` to append the batch to cell barcodes or sample IDs. |

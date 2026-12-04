@@ -20,7 +20,8 @@ transcription initiation (ATI) at single-cell resolution.
 ## Features
 
 - **Single-cell and bulk protocols** --- modified and standard 10x Chromium and
-  Smart-seq3, 5' 10x and Cap-seq, and stranded or unstranded bulk RNA-seq.
+  Smart-seq3, 5' 10x and Cap-seq, stranded or unstranded bulk RNA-seq, and bulk
+  5' libraries with UMIs in the read names.
 - **3' and 5' UTRs**, at UTR or gene level.
 - **Peak calling chosen for your data** --- a kernel density estimate with a
   choice of kernel and bandwidth (fixed, set per UTR, or chosen by scoring its
