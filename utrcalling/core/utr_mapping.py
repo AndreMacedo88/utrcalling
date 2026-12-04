@@ -332,6 +332,11 @@ def _process_interval_batch(
                             read_umis=read_umis,
                             read_info=[read_barcodes, utr_sizes_from_reads],
                         )
+                    elif dedup_strat == "position":
+                        mapped_read_information = deduplicate_reads_by_position(
+                            read_umis=read_umis,
+                            read_info=[read_barcodes, utr_sizes_from_reads],
+                        )
                     else:
                         mapped_read_information = deduplicate_reads(
                             read_umis=read_umis,
@@ -409,7 +414,8 @@ def map_reads_to_utr(
         A flat DataFrame with columns (utr_name, observation_id, utr_size),
         using Categorical dtypes for string columns and int32 for sizes. Its
         ``attrs["mapping_summary"]`` counts the alignments at each of
-        MAPPING_STEPS.
+        MAPPING_STEPS, and ``attrs["mapping_settings"]`` holds the protocol's
+        settings that decide the molecules (see :func:`mapping_settings`).
     """
     logger = module_logger()
     logger.info("Extracting reads from %s and mapping them to the reference UTR", bam)
@@ -462,9 +468,11 @@ def map_reads_to_utr(
     )
     utr_mappings = ensure_mapped_reads_dtypes(utr_mappings)
     utr_mappings.attrs["mapping_summary"] = mapping_stats
+    utr_mappings.attrs["mapping_settings"] = mapping_settings(protocol)
 
     # most performant method to log
     logger.info("Mapping statistics: %s", mapping_stats)
+    _warn_about_missing_umis(bam, mapping_stats, protocol)
     if logger.isEnabledFor(logging.DEBUG):
         import psutil
 
@@ -475,6 +483,36 @@ def map_reads_to_utr(
         )
 
     return utr_mappings
+
+
+def mapping_settings(protocol: Protocol) -> dict[str, str | int]:
+    """The settings of *protocol* that decide which molecules the read mappings hold.
+
+    ``dedup_strategy``: how duplicates were removed (``none`` without UMIs or
+    fragments); ``umi_length``, for the protocols that take one: the UMIs'
+    length in nt, or ``any``.
+    """
+    settings: dict[str, str | int] = {"dedup_strategy": protocol.deduplication}
+    if protocol.takes_umi_length:
+        settings["umi_length"] = "any" if protocol.umi_length is None else protocol.umi_length
+    return settings
+
+
+def _warn_about_missing_umis(bam: str, mapping_stats: dict[str, int], protocol: Protocol) -> None:
+    """Warn when most reads that reached the UMI check had none the protocol can read."""
+    checked = mapping_stats["no_umi"] + mapping_stats["reads"]
+    if mapping_stats["no_umi"] > checked / 2:
+        length = f" of {protocol.umi_length} nt" if protocol.umi_length is not None else ""
+        hint = " Check the UMI length (--umi-length)." if protocol.takes_umi_length else ""
+        module_logger().warning(
+            "%d of the %d reads of %s have no UMI%s that the protocol can read: they "
+            "were skipped (no_umi).%s",
+            mapping_stats["no_umi"],
+            checked,
+            bam,
+            length,
+            hint,
+        )
 
 
 def deduplicate_reads(read_umis: list[str], read_info: list[list[Any]]) -> list[list[Any]]:
@@ -528,6 +566,36 @@ def deduplicate_reads_keep_max(read_umis: list[str], read_info: list[list[Any]])
         if key not in best or size > utr_sizes[best[key]]:
             best[key] = idx
     idx_unique = sorted(best.values())
+    return [[element[i] for i in idx_unique] for element in read_info]
+
+
+def deduplicate_reads_by_position(
+    read_umis: list[str], read_info: list[list[Any]]
+) -> list[list[Any]]:
+    """Remove PCR duplicates by keeping the first read of each (barcode, UMI, UTR size).
+
+    Molecules of one UTR that got the same UMI by chance count apart when they
+    end at different positions. That matters for bulk libraries, whose UTRs can
+    hold more molecules than there are UMIs: with one key per UTR, as in
+    :func:`deduplicate_reads`, a UTR of n molecules keeps only about
+    M (1 - e^(-n/M)) of them, M = 4^(UMI length).
+
+    Args:
+        read_umis: List of UMI strings, one per read.
+        read_info: List of parallel lists — ``read_info[0]`` must be barcodes,
+            ``read_info[1]`` must be utr_sizes. Additional lists are filtered in
+            sync.
+
+    Returns:
+        A filtered copy of *read_info* with one entry per (barcode, UMI, UTR
+        size), in the original order.
+    """
+    seen: set[tuple[str, str, int]] = set()
+    idx_unique = []
+    for idx, key in enumerate(zip(read_info[0], read_umis, read_info[1], strict=True)):
+        if key not in seen:
+            idx_unique.append(idx)
+            seen.add(key)
     return [[element[i] for i in idx_unique] for element in read_info]
 
 

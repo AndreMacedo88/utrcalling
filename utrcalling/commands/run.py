@@ -16,6 +16,7 @@ from utrcalling.commands.options import (
     BatchMergeMethod,
     CandidateBandwidths,
     Cores,
+    DedupStrategy,
     Feature,
     Genome,
     KdeBandwidth,
@@ -33,6 +34,8 @@ from utrcalling.commands.options import (
     StoreIntermediate,
     Strandedness,
     SummarizationLevel,
+    UmiLength,
+    umi_settings,
 )
 
 
@@ -45,6 +48,8 @@ def run(
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
+    umi_length: UmiLength = None,
+    dedup_strategy: DedupStrategy = None,
     label_batches: LabelBatches = None,
     batch_merge_method: BatchMergeMethod = None,
     summarization_level: SummarizationLevel = "utr",
@@ -110,6 +115,7 @@ def run(
         alignments=alignments,
         annotations=annotations_file,
         strandedness=strandedness,
+        **umi_settings(umi_length, dedup_strategy),
         kde_bandwidth=kde_bandwidth,
         kde_kernel=kde_kernel[0],
         call_peaks_method=peak_caller,

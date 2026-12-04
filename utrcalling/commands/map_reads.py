@@ -13,6 +13,7 @@ from utrcalling.commands.options import (
     Alignments,
     AnnotationsFile,
     Cores,
+    DedupStrategy,
     Feature,
     LabelBatches,
     LogLevel,
@@ -20,6 +21,8 @@ from utrcalling.commands.options import (
     ProtocolPlatform,
     ProtocolVersion,
     Strandedness,
+    UmiLength,
+    umi_settings,
 )
 
 
@@ -32,6 +35,8 @@ def map_reads(
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
+    umi_length: UmiLength = None,
+    dedup_strategy: DedupStrategy = None,
     label_batches: LabelBatches = None,
     log_level: LogLevel = "info",
     no_log_file: NoLogFile = False,
@@ -70,6 +75,7 @@ def map_reads(
         alignments=alignments,
         annotations=annotations_file,
         strandedness=strandedness,
+        **umi_settings(umi_length, dedup_strategy),
     )
 
     # Get UTR reference data from the organisms GTF annotation file

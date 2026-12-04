@@ -75,6 +75,39 @@ class PeakCallingMethod(Enum):
 
 
 _VALID_STRANDEDNESS = ("reverse", "forward", "unstranded")
+# The ways to remove duplicates of a molecule by its UMI (see Protocol.dedup_strategy).
+UMI_DEDUP_STRATEGIES = ("keep_first", "keep_max", "position")
+# A UMI: bases, with N for those the sequencer could not read.
+_UMI = re.compile("[ACGTN]+")
+
+
+def is_umi(umi: str, length: int | None = None) -> bool:
+    """Whether *umi* is a UMI: A, C, G, T and N only, and *length* nt long if given."""
+    return _UMI.fullmatch(umi) is not None and (length is None or len(umi) == length)
+
+
+def umi_from_read_name(name: str, length: int | None = None) -> str | None:
+    """The UMI at the end of a read name, ``<read id>_<UMI>``, as UMI-tools writes it.
+
+    The UMI is the name's last field, so read IDs may hold ``_`` too. None when
+    the name has no ``_``, or its last field is not a UMI of *length* nt (any
+    length if None; see :func:`is_umi`).
+    """
+    _, separator, umi = name.rpartition("_")
+    return umi if separator and is_umi(umi, length) else None
+
+
+def _check_umi_length(value: int | None) -> int | None:
+    """*value* if it is a UMI length: a whole number of nt, 1 or more, or None for any.
+
+    Raises:
+        ValueError: For other values.
+    """
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        raise ValueError(
+            f"UMI length {value!r}: give a whole number of nt, 1 or more (or None for any length)"
+        )
+    return value
 
 
 def _validate_strandedness(value: str | None) -> str | None:
@@ -143,6 +176,12 @@ class Protocol(ABC, metaclass=CombinedMeta):
     # The template-switching oligo (TSO) of 5' protocols, or its 3' end: random
     # bases (a UMI) as N, riboguanosines as G. qc.priming_artefacts uses it.
     template_switching_oligo: str | None = None
+    # Whether the protocol takes a UMI length (umi_length): those that read the
+    # UMI from the read name or find it after a tag. The others read UMIs whose
+    # length their read layout fixes, or that a BAM tag holds.
+    takes_umi_length: ClassVar[bool] = False
+    # How the protocol removes duplicates unless told otherwise (see dedup_strategy).
+    default_dedup_strategy: ClassVar[str] = "keep_first"
 
     def __init__(
         self,
@@ -155,6 +194,8 @@ class Protocol(ABC, metaclass=CombinedMeta):
         strandedness: str | None = None,
         kde_bandwidth: settings.Bandwidth = 12,
         kde_kernel: str = "gaussian",
+        umi_length: int | None = None,
+        dedup_strategy: str | None = None,
     ) -> None:
         """Initialize the protocol with pipeline configuration.
 
@@ -179,10 +220,40 @@ class Protocol(ABC, metaclass=CombinedMeta):
                 broader per-site spread and need a wider kernel, otherwise the
                 smear is carved into many closely-spaced pseudo-peaks.
             kde_kernel: The KDE's kernel, one of peak_calling.settings.KERNELS.
+            umi_length: The length of the UMIs, in nt, for the protocols that
+                take one (takes_umi_length); reads with UMIs of other lengths
+                are skipped. None: any length.
+            dedup_strategy: How to remove duplicates by UMI, one of
+                UMI_DEDUP_STRATEGIES (see dedup_strategy). None: the
+                protocol's own.
+
+        Raises:
+            ValueError: If *umi_length* is not a length, or is given to a protocol
+                that takes none; or if *dedup_strategy* is unknown, or is given to
+                a protocol without UMIs.
         """
         self.logger = module_log.module_logger()
 
         self.strandedness = _validate_strandedness(strandedness)
+        self.umi_length = _check_umi_length(umi_length)
+        if self.umi_length is not None and not self.takes_umi_length:
+            raise ValueError(
+                f"{type(self).__name__} reads UMIs of a fixed length, so it takes no UMI "
+                "length: only protocols that read the UMI from the read name or after a "
+                "tag do."
+            )
+        if dedup_strategy is not None:
+            if dedup_strategy not in UMI_DEDUP_STRATEGIES:
+                raise ValueError(
+                    f"Unknown duplicate removal {dedup_strategy!r}: expected one of "
+                    f"{', '.join(UMI_DEDUP_STRATEGIES)}"
+                )
+            if not self.has_umi:
+                raise ValueError(
+                    f"{type(self).__name__} reads no UMIs, so it cannot remove duplicates "
+                    f"by them ({dedup_strategy})."
+                )
+        self._dedup_strategy = dedup_strategy
 
         # set variables from the arguments
         if annotations is None:
@@ -248,6 +319,8 @@ class Protocol(ABC, metaclass=CombinedMeta):
             + f"║ Call peaks? {self.call_peaks}\n"
             + f"║ Peak calling method: {self.peak_calling}\n"
             + f"║ Add a number to batch names while merging batches? {self.label_batches}\n"
+            + f"║ Duplicate removal: {self.deduplication}\n"
+            + (f"║ UMI length: {self.umi_length or 'any'}\n" if self.takes_umi_length else "")
         )
 
     # set-up methods
@@ -429,16 +502,33 @@ class Protocol(ABC, metaclass=CombinedMeta):
 
     @property
     def dedup_strategy(self) -> str:
-        """Deduplication strategy: ``'keep_first'``, ``'keep_max'`` or ``'fragment'``.
+        """Deduplication strategy: ``'keep_first'``, ``'keep_max'``, ``'position'`` or ``'fragment'``.
 
         ``'keep_first'`` keeps the first occurrence of each (barcode, UMI) pair
-        (the historical default). ``'keep_max'`` keeps the entry with the
-        largest ``utr_size`` — appropriate for standard protocols where
+        in a UTR (the historical default). ``'keep_max'`` keeps the entry with
+        the largest ``utr_size`` — appropriate for standard protocols where
         different fragments from the same molecule have different lengths.
-        ``'fragment'`` is for UMI-less paired-end protocols: it keeps one
-        observation per *read name*, so the two mates of a fragment count once.
+        ``'position'`` keeps one read per (barcode, UMI, ``utr_size``), so
+        molecules that share a UMI by chance but end at different positions
+        count apart: right for bulk libraries, whose UTRs can hold more
+        molecules than there are UMIs. ``'fragment'`` is for UMI-less
+        paired-end protocols: it keeps one observation per *read name*, so the
+        two mates of a fragment count once.
+
+        The protocol's ``default_dedup_strategy``, unless ``dedup_strategy`` was
+        given when it was made.
         """
-        return "keep_first"
+        return self._dedup_strategy or self.default_dedup_strategy
+
+    @property
+    def deduplication(self) -> str:
+        """How the read mapping removes duplicates: ``dedup_strategy``, or ``'none'``.
+
+        ``'none'`` for protocols without UMIs, unless they collapse the mates of
+        fragments (``'fragment'``).
+        """
+        strategy = self.dedup_strategy
+        return strategy if self.has_umi or strategy == "fragment" else "none"
 
     @property
     def read_in_pair(self) -> str:
@@ -537,12 +627,13 @@ class Protocol(ABC, metaclass=CombinedMeta):
         return ref_end_minus1 if is_reverse else ref_start
 
     # Methods to get read information from the read alignments
-    @staticmethod
     @abstractmethod
     def get_reads_identity(
-        alignment: _PySamAdapter, **kwargs: str
+        self, alignment: _PySamAdapter, **kwargs: str
     ) -> tuple[str | None, str | None]:
         """Extract UMI and barcode from a read alignment.
+
+        Implementations that need no settings of the protocol may be staticmethods.
 
         Args:
             alignment: A read alignment object (pysam adapter).
@@ -664,6 +755,22 @@ class ProtocolTenx2(ProtocolTenx):
         return read_umi, read_barcode
 
 
+def _sample_observation_id(protocol: Protocol, barcode: str, batch_idx: str | None) -> str:
+    """Resolve the BAM-derived identity of a bulk protocol to its annotation ``sample_id``.
+
+    ``get_reads_identity`` returns the BAM path as the barcode; here it is
+    mapped to the friendly sample name from the annotation file when
+    available, falling back to the path otherwise. A batch suffix is applied
+    when ``label_batches`` is set.
+    """
+    name = barcode
+    if protocol.sample_names is not None and barcode in protocol.sample_names:
+        name = protocol.sample_names[barcode]
+    if protocol.label_batches and batch_idx is not None:
+        return f"{name}-{batch_idx}"
+    return name
+
+
 class ProtocolSmartseq(ProtocolThreePrime):
     _default_label_batches = False
 
@@ -678,6 +785,8 @@ class ProtocolSmartseq(ProtocolThreePrime):
         strandedness: str | None = None,
         kde_bandwidth: settings.Bandwidth = 12,
         kde_kernel: str = "gaussian",
+        umi_length: int | None = None,
+        dedup_strategy: str | None = None,
     ) -> None:
 
         super().__init__(
@@ -690,6 +799,8 @@ class ProtocolSmartseq(ProtocolThreePrime):
             strandedness=strandedness,
             kde_bandwidth=kde_bandwidth,
             kde_kernel=kde_kernel,
+            umi_length=umi_length,
+            dedup_strategy=dedup_strategy,
         )
 
         if alignments is not None:
@@ -804,19 +915,8 @@ class ProtocolTruseq(ProtocolSmartseq):
         return None, read_batch_id
 
     def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
-        """Resolve the BAM-derived identity to its annotation ``sample_id``.
-
-        ``get_reads_identity`` returns the BAM path as the barcode; here it is
-        mapped to the friendly sample name from the annotation file when
-        available, falling back to the path otherwise. A batch suffix is applied
-        when ``label_batches`` is set.
-        """
-        name = barcode
-        if self.sample_names is not None and barcode in self.sample_names:
-            name = self.sample_names[barcode]
-        if self.label_batches and batch_idx is not None:
-            return f"{name}-{batch_idx}"
-        return name
+        """The annotation's sample ID of the BAM file (see :func:`_sample_observation_id`)."""
+        return _sample_observation_id(self, barcode, batch_idx)
 
 
 class ProtocolBulkPe(ProtocolTruseq):
@@ -854,6 +954,7 @@ class ProtocolBulkPe(ProtocolTruseq):
     """
 
     _default_strandedness = "unstranded"
+    default_dedup_strategy = "fragment"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         if kwargs.get("strandedness") is None:
@@ -867,10 +968,6 @@ class ProtocolBulkPe(ProtocolTruseq):
     @property
     def clamp_out_of_bounds(self) -> bool:
         return True
-
-    @property
-    def dedup_strategy(self) -> str:
-        return "fragment"
 
     @staticmethod
     def get_fragment_position(
@@ -909,7 +1006,7 @@ class ProtocolBulkPe(ProtocolTruseq):
 class ProtocolCapseq(ProtocolFivePrime):
     _default_label_batches = False
     # Smart-seq3's TSO: a tag, an 8 nt UMI and three riboguanosines.
-    template_switching_oligo = "AGAGACAGATTGCGCAATGNNNNNNNNGGG"
+    template_switching_oligo: str | None = "AGAGACAGATTGCGCAATGNNNNNNNNGGG"
 
     def __init__(
         self,
@@ -922,6 +1019,8 @@ class ProtocolCapseq(ProtocolFivePrime):
         strandedness: str | None = None,
         kde_bandwidth: settings.Bandwidth = 12,
         kde_kernel: str = "gaussian",
+        umi_length: int | None = 8,
+        dedup_strategy: str | None = None,
     ) -> None:
 
         super().__init__(
@@ -934,6 +1033,8 @@ class ProtocolCapseq(ProtocolFivePrime):
             strandedness=strandedness,
             kde_bandwidth=kde_bandwidth,
             kde_kernel=kde_kernel,
+            umi_length=umi_length,
+            dedup_strategy=dedup_strategy,
         )
 
         if alignments is not None:
@@ -941,44 +1042,82 @@ class ProtocolCapseq(ProtocolFivePrime):
 
 
 class ProtocolCapseqSmartseq3(ProtocolCapseq):
-    """CapSeq + Smart-seq3 protocol (regex UMI extraction, BAM path as identity)."""
+    """CapSeq + Smart-seq3 protocol (regex UMI extraction, BAM path as identity).
+
+    The UMI is the ``umi_length`` nt (8 by default) after the tag ``umi_tag`` in
+    read 1's sequence; reads without them have no UMI.
+    """
+
+    takes_umi_length = True
+    # What read 1 holds just before the UMI: the 3' end of the TSO's tag.
+    umi_tag = "ATTGCGCAATG"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Take the settings of :class:`ProtocolCapseq`.
+
+        Raises:
+            ValueError: If the UMI length is None: the UMI is found by its tag
+                and its length, which the read does not mark.
+        """
+        super().__init__(*args, **kwargs)
+        if self.umi_length is None:
+            raise ValueError(
+                "smart-seq_cap finds the UMI after its tag in the read sequence, so it "
+                "needs the UMI's length."
+            )
+        self._umi_pattern = re.compile(f"{self.umi_tag}([ACGTN]{{{self.umi_length}}})")
 
     def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
         """CapSeq uses the BAM-derived sample name as identity directly."""
         return barcode
 
-    @staticmethod
-    def get_reads_identity(alignment: _PySamAdapter, **kwargs: str) -> tuple[str | None, str]:
+    def get_reads_identity(self, alignment: _PySamAdapter, **kwargs: str) -> tuple[str | None, str]:
         read_batch_id = kwargs.get("bam_name", "S")
-        read_seq = helpers.to_string(alignment.read.seq)
-
-        ss3_regex = "(ATTGCGCAATG)[NGCAT]{8}"
-        umi_match = re.search(ss3_regex, read_seq)
-        if umi_match:
-            read_umi = umi_match.group(0)[11:19]  # 8 bp UMI
-            assert len(read_umi) == 8  # 8 bp UMI
-        else:
-            return None, read_batch_id
-
-        return read_umi, read_batch_id
+        umi_match = self._umi_pattern.search(helpers.to_string(alignment.read.seq))
+        return (umi_match.group(1) if umi_match else None), read_batch_id
 
 
 class ProtocolCapseqSmartseq3ReadName(ProtocolCapseq):
-    """CapSeq + Smart-seq3 protocol (UMI from read name, BAM path as identity)."""
+    """CapSeq + Smart-seq3 protocol (UMI from read name, BAM path as identity).
+
+    The UMI is the read name's last field, ``<read id>_<UMI>`` (see
+    :func:`umi_from_read_name`), of ``umi_length`` nt (8 by default; None for
+    any length); reads without one have no UMI.
+    """
+
+    takes_umi_length = True
 
     def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
         """CapSeq uses the BAM-derived sample name as identity directly."""
         return barcode
 
-    @staticmethod
-    def get_reads_identity(alignment: _PySamAdapter, **kwargs: str) -> tuple[str, str]:
+    def get_reads_identity(self, alignment: _PySamAdapter, **kwargs: str) -> tuple[str | None, str]:
         read_batch_id = kwargs.get("bam_name", "S")
+        name = helpers.to_string(alignment.read.name)
+        return umi_from_read_name(name, self.umi_length), read_batch_id
 
-        read_seq = helpers.to_string(alignment.read.name)
-        read_umi = read_seq.split("_")[1]
-        assert len(read_umi) == 8  # 8 bp UMI
 
-        return read_umi, read_batch_id
+class ProtocolBulkFivePrime(ProtocolCapseqSmartseq3ReadName):
+    """Bulk 5' libraries with the UMI in the read name (``<read id>_<UMI>``).
+
+    One BAM file per sample, paired-end, with read 1 starting at the RNA's 5'
+    end: its tags, UMI and spacer trimmed, and the UMI moved to the read name,
+    as ``umi_tools extract`` does. A sample's UTR can hold more molecules than
+    there are UMIs (4^8 = 65,536 for 8 nt), so duplicates are removed per 5'
+    end: one read per sample, UMI and position (``'position'``). UMIs of any
+    length by default; observations are the annotation's sample IDs. It knows
+    no template-switching oligo: give ``qc priming`` the library's own.
+    """
+
+    default_dedup_strategy = "position"
+    template_switching_oligo = None
+
+    def __init__(self, *, umi_length: int | None = None, **kwargs: Any) -> None:
+        super().__init__(umi_length=umi_length, **kwargs)
+
+    def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
+        """The annotation's sample ID of the BAM file (see :func:`_sample_observation_id`)."""
+        return _sample_observation_id(self, barcode, batch_idx)
 
 
 class ProtocolFiveTenx(ProtocolFivePrime):
@@ -1036,14 +1175,12 @@ class ProtocolStandardTenx3(ProtocolTenx):
         This protocol only supports BAM files produced by Cell Ranger.
     """
 
+    default_dedup_strategy = "keep_max"
+
     @property
     def _reads_have_batch_suffix(self) -> bool:
         """CB tag from Cell Ranger BAMs includes the GEM well suffix (e.g. ``-1``)."""
         return True
-
-    @property
-    def dedup_strategy(self) -> str:
-        return "keep_max"
 
     @property
     def read_in_pair(self) -> str:
@@ -1150,6 +1287,7 @@ _PLATFORMS = {
     "STANDARD_SMARTSEQ": ("standard_smartseq", "standard_smart-seq"),
     "ProtocolTruseq": ("truseq", "truseq_stranded", "standard_truseq", "standard_bulk"),
     "ProtocolBulkPe": ("bulk_pe", "bulk-pe", "standard_bulk_pe", "unstranded_bulk_pe"),
+    "ProtocolBulkFivePrime": ("bulk_5prime", "bulk-5prime"),
 }
 PROTOCOLS: Registry[type[Protocol] | Mapping[int, type[Protocol]]] = Registry(
     "protocol platform",

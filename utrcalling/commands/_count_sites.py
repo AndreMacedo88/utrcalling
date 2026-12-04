@@ -38,8 +38,9 @@ def count_sites(
 
     Writes the sites (KDE peaks) to *out*. With *raw_sizes*, writes the raw UTR
     sizes to *out* and the peaks to ``<out stem>_kde.h5ad``. Each matrix records
-    how it was made (see core.provenance), with *settings* and the mapping
-    summary (see core.qc.mapping_summary), which also goes to
+    how it was made (see core.provenance), with *settings*, how the reads were
+    deduplicated (see core.utr_mapping.mapping_settings) and the mapping summary
+    (see core.qc.mapping_summary), which also goes to
     ``<out stem>_mapping_summary.tsv``.
 
     Args:
@@ -105,6 +106,8 @@ def count_sites(
     )
     out_stem = str(Path(out).with_suffix(""))
     settings = settings | {
+        # How the reads were deduplicated: stored read mappings carry it too.
+        **frames[0].attrs.get("mapping_settings", {}),
         "summarization_level": summarization_level.lower(),
         # Which end of the UTR its sizes count from: the 5' end for 3' UTRs.
         "utr_end": protocol_.utr_end,

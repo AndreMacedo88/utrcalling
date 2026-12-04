@@ -615,6 +615,8 @@ class TestProtocolClass(unittest.TestCase):
                 tso = protocol.protocol_class(platform, 3).template_switching_oligo
                 self.assertEqual(tso, smart_seq3)
         self.assertIsNone(protocol.protocol_class("10x", 3).template_switching_oligo)
+        # Its adapters end in other bases than Smart-seq3's riboguanosines.
+        self.assertIsNone(protocol.protocol_class("bulk_5prime", 1).template_switching_oligo)
 
     def test_every_platform_name_in_any_case(self):
         expected = {
@@ -627,6 +629,7 @@ class TestProtocolClass(unittest.TestCase):
             ("standard_smart-seq", 3): protocol.ProtocolStandardSmartseq3,
             ("standard_bulk", 7): protocol.ProtocolTruseq,  # bulk RNA-seq: any version
             ("unstranded_bulk_pe", 0): protocol.ProtocolBulkPe,
+            ("Bulk-5prime", 2): protocol.ProtocolBulkFivePrime,
         }
         for (platform, version), protocol_class in expected.items():
             with self.subTest(platform=platform):

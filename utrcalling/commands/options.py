@@ -83,6 +83,36 @@ def bandwidths_or_optimize(type_: object, tokens: Sequence[Token]) -> tuple[Band
     return bandwidths(type_, tokens)
 
 
+# `--umi-length any`: UMIs of any length.
+ANY_LENGTH = "any"
+
+
+def umi_length(type_: object, tokens: Sequence[Token]) -> int | str:
+    """Read a UMI length: a whole number of nt, 1 or more, or any."""
+    text = tokens[0].value.strip().lower()
+    if text == ANY_LENGTH:
+        return ANY_LENGTH
+    if not text.isdigit() or int(text) < 1:
+        raise ValueError(f"expected a number of nt (1 or more) or any, got {tokens[0].value!r}")
+    return int(text)
+
+
+def umi_settings(
+    umi_length: int | str | None, dedup_strategy: str | None
+) -> dict[str, int | str | None]:
+    """The --umi-length and --dedup-strategy given, as protocol.create takes them.
+
+    Leaves out those not given, so that the protocol's own defaults apply;
+    `any` becomes None, any length.
+    """
+    given: dict[str, int | str | None] = {}
+    if umi_length is not None:
+        given["umi_length"] = None if umi_length == ANY_LENGTH else umi_length
+    if dedup_strategy is not None:
+        given["dedup_strategy"] = dedup_strategy
+    return given
+
+
 def lowercase_choice(type_: object, tokens: Sequence[Token]) -> str:
     """Read one of the Literal *type_*'s values in any case, as in `-s UTR`."""
     text = tokens[0].value
@@ -132,9 +162,10 @@ ProtocolPlatform = Annotated[
         help=(
             "Sequencing protocol: 10x, smartseq, smart-seq_cap, smart-seq_cap-readname, "
             "5prime10x, standard_10x (Cell Ranger BAM), standard_smartseq, truseq "
-            "(stranded bulk RNA-seq, e.g. TruSeq Stranded mRNA) or bulk_pe (unstranded "
+            "(stranded bulk RNA-seq, e.g. TruSeq Stranded mRNA), bulk_pe (unstranded "
             "paired-end bulk RNA-seq; one observation per fragment, at the fragment's "
-            "polyA-distal base)."
+            "polyA-distal base) or bulk_5prime (paired-end bulk 5' libraries, read 1 "
+            "starting at the RNA's 5' end, the UMI at the end of the read name)."
         ),
     ),
 ]
@@ -154,6 +185,35 @@ Strandedness = Annotated[
             "Library strandedness, for stranded bulk protocols such as truseq: reverse "
             "(the default for truseq, right for TruSeq Stranded mRNA), forward or "
             "unstranded. Protocols with a fixed strand convention ignore it."
+        ),
+    ),
+]
+UmiLength = Annotated[
+    int | str | None,
+    Parameter(
+        converter=umi_length,
+        metavar="N|any",
+        group=PROTOCOL,
+        help=(
+            "Length of the UMIs in nt, or any, for the protocols that read them from the "
+            "read name or after a tag: smart-seq_cap and smart-seq_cap-readname (8 by "
+            "default) and bulk_5prime (any by default). Reads whose UMI has another "
+            "length are skipped, and counted as no_umi in the mapping summary."
+        ),
+    ),
+]
+DedupStrategy = Annotated[
+    Literal["keep_first", "keep_max", "position"] | None,
+    Parameter(
+        group=PROTOCOL,
+        help=(
+            "How to remove the duplicates of a molecule, for the protocols with UMIs: "
+            "keep_first keeps the first read of each cell (or sample) and UMI in a UTR; "
+            "keep_max, the one that reaches furthest into the UTR; position, one read per "
+            "cell, UMI and position, so that molecules that got the same UMI by chance "
+            "count apart. Bulk libraries need position: a sample's UTR can hold more "
+            "molecules than there are UMIs. The default depends on the protocol "
+            "(position for bulk_5prime)."
         ),
     ),
 ]

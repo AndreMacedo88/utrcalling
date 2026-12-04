@@ -482,6 +482,70 @@ class TestToolsForwardKdeBandwidth(unittest.TestCase):
         self.assertEqual(kwargs["kde_kernel"], "linear")
 
 
+class TestUmiOptions(unittest.TestCase):
+    """`--umi-length` and `--dedup-strategy` reach the protocol of `run` and `map-reads`."""
+
+    def _protocol_kwargs(self, tool, **kwargs):
+        with (
+            mock.patch("utrcalling.core.protocol.create", side_effect=_StopAfterProtocol) as create,
+            self.assertRaises(_StopAfterProtocol),
+        ):
+            tool(
+                "annotation.gtf",
+                alignments=["sample.bam"],
+                annotations_file="anno.csv",
+                log_level="error",
+                no_log_file=True,
+                **kwargs,
+            )
+        return create.call_args.kwargs
+
+    def test_both_commands_parse_them(self):
+        for argv in (RUN, MAP_READS):
+            with self.subTest(command=argv[0]):
+                arguments = _parse(*argv, "--umi-length", "7", "--dedup-strategy", "position")[1]
+                self.assertEqual(arguments["umi_length"], 7)
+                self.assertEqual(arguments["dedup_strategy"], "position")
+                self.assertEqual(_parse(*argv, "--umi-length", "Any")[1]["umi_length"], "any")
+                defaults = _parse(*argv)[1]
+                self.assertIsNone(defaults["umi_length"])
+                self.assertIsNone(defaults["dedup_strategy"])
+
+    def test_wrong_values_are_refused(self):
+        from cyclopts import CycloptsError
+
+        for value in ("0", "-7", "seven", "7.5"):
+            with (
+                self.subTest(umi_length=value),
+                self.assertRaisesRegex(CycloptsError, "expected a number of nt"),
+            ):
+                _parse(*RUN, "--umi-length", value)
+        with self.assertRaises(CycloptsError):
+            _parse(*RUN, "--dedup-strategy", "fragment")
+
+    def test_given_settings_reach_the_protocol(self):
+        from utrcalling.commands.map_reads import map_reads
+        from utrcalling.commands.run import run
+
+        for tool in (run, map_reads):
+            with self.subTest(tool=tool.__name__):
+                kwargs = self._protocol_kwargs(tool, umi_length=7, dedup_strategy="position")
+                self.assertEqual(kwargs["umi_length"], 7)
+                self.assertEqual(kwargs["dedup_strategy"], "position")
+                # any: None, any length
+                self.assertIsNone(self._protocol_kwargs(tool, umi_length="any")["umi_length"])
+                # Not given: the protocol's own defaults (8 nt for smart-seq_cap).
+                kwargs = self._protocol_kwargs(tool)
+                self.assertNotIn("umi_length", kwargs)
+                self.assertNotIn("dedup_strategy", kwargs)
+
+    def test_help_lists_them(self):
+        page = _help("run")
+        self.assertIn("--umi-length", page)
+        self.assertIn("--dedup-strategy", page)
+        self.assertIn("bulk_5prime", page)
+
+
 class _StopAfterMapping(Exception):
     """Raised by the patched read mapping to end the tool run early."""
 
@@ -609,9 +673,14 @@ class TestOptimizeNeedsTheGenome(unittest.TestCase):
 
 
 class TestCountRecordsTheUtrEnd(unittest.TestCase):
-    """5' protocols count UTR sizes from the UTR's 3' end, and their matrices say so."""
+    """5' protocols count UTR sizes from the UTR's 3' end, and their matrices say so.
 
-    def test_five_prime_capseq_mappings(self):
+    The matrices also record how the reads were deduplicated, which stored read
+    mappings carry from `map-reads` to `count`.
+    """
+
+    def _count(self, platform, **protocol_settings):
+        """Map the 5' test reads with *platform*, store them, and count them: the record."""
         from utrcalling import runtime
         from utrcalling.core import protocol, provenance, utr_mapping
 
@@ -622,10 +691,11 @@ class TestCountRecordsTheUtrEnd(unittest.TestCase):
         reference.to_parquet(tmpdir / "reference.parquet")
         bam = str(test_data / "test_CapPhospho_genome_102_coordsort.bam")
         protocol_ = protocol.create(
-            platform="smart-seq_cap-readname",
+            platform=platform,
             version=3,
             alignments=bam,
             annotations=str(test_data / "smartseq3_anno.csv"),
+            **protocol_settings,
         )
         intervals = utr_mapping.generate_utr_intervals(reference)
         utr_mapping.map_reads_to_utr(bam, intervals, protocol_).to_parquet(
@@ -636,17 +706,29 @@ class TestCountRecordsTheUtrEnd(unittest.TestCase):
         annotations.drop(columns="Sample_Barcode").to_csv(tmpdir / "anno.csv", index=False)
 
         argv = ["utrcalling", "count", str(tmpdir / "reference.parquet")]
-        argv += ["-c", str(tmpdir / "mappings.parquet"), "-p", "smart-seq_cap-readname"]
+        argv += ["-c", str(tmpdir / "mappings.parquet"), "-p", platform]
         argv += ["-A", str(tmpdir / "anno.csv"), "-o", str(tmpdir / "sites.h5ad")]
         argv += ["--no-log-file", "-l", "warning", "--cores", "1"]
         with mock.patch.object(sys, "argv", argv):
             runtime.main()
-
         info = provenance.recorded(ad.read_h5ad(tmpdir / "sites.h5ad"))
+        self.assertListEqual(info["commands"], [" ".join(argv)])
+        return info
+
+    def test_five_prime_capseq_mappings(self):
+        info = self._count("smart-seq_cap-readname")
         self.assertEqual(info["utr_end"], "five_prime")
         self.assertEqual(info["matrix"], "peaks")
         self.assertEqual(info["protocol_platform"], "smart-seq_cap-readname")
-        self.assertListEqual(info["commands"], [" ".join(argv)])
+        self.assertEqual(info["dedup_strategy"], "keep_first")
+        self.assertEqual(info["umi_length"], 8)
+
+    def test_bulk_five_prime_mappings(self):
+        info = self._count("bulk_5prime", umi_length=8)
+        self.assertEqual(info["utr_end"], "five_prime")
+        self.assertEqual(info["dedup_strategy"], "position")
+        self.assertEqual(info["umi_length"], 8)
+        self.assertEqual(self._count("bulk_5prime")["umi_length"], "any")
 
 
 class TestConcatenateRecord(unittest.TestCase):
