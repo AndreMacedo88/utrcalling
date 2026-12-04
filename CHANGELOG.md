@@ -3,7 +3,13 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
-## [Unreleased]
+## [5.4.0] - 2026-12-04
+
+UMIs for bulk 5' libraries: the protocol `bulk_5prime`, duplicate removal per
+position (`--dedup-strategy position`) and the UMI's length (`--umi-length`).
+Existing command lines give the same results, except that
+`smart-seq_cap-readname` no longer stops at a read whose UMI is not 8 nt long,
+and reads the UMI from the last field of read names with more than one `_`.
 
 ### Added
 
