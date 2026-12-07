@@ -52,6 +52,51 @@ length, `--umi-length` (`any` for any length). Reads without a UMI of that
 length are skipped and counted as `no_umi` in the mapping summary (see
 [](outputs.md)); utrcalling warns when that is most of them.
 
+### UMI errors
+
+A PCR or sequencing error in a read's UMI makes a new UMI one base away from
+the real one, and with duplicates removed per position that copy counts as a
+molecule of its own. Bulk 5' libraries sequenced deeply have many: at 0.15%
+errors per base, 3% to 20% of the distinct UMIs of a library, and more at 5'
+ends with only a few molecules. `--umi-error-correction` removes them. It is
+off by default, and works with UMIs of a fixed length (`--umi-length`, up to
+12 nt) and `--dedup-strategy position`:
+
+```bash
+utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv -f five_prime_utr \
+    -p bulk_5prime --umi-length 8 --umi-error-correction -r -o tss.h5ad
+```
+
+Merging every UMI into a neighbour with more reads, as the "directional"
+method of UMI-tools does, fails at busy 5' ends: there almost every UMI has a
+neighbour one base away by chance, and directional keeps a fraction of the
+molecules. So utrcalling weighs, for each UMI next to one with more reads,
+two explanations, with models fitted on each BAM file:
+
+- **an error**: its few reads are errors in the reads of its neighbours. The
+  error rate per base is measured at 5' ends with 2 to 10 UMIs, from UMIs one
+  base away from a UMI with 10 or more reads and at least 10 times theirs
+  (0.1% per base when no 5' end has such UMIs, with a warning);
+- **a molecule**: one of the 5' end's molecules got this UMI by chance, which
+  depends on how many molecules the 5' end has and on how often UMI bases are
+  used (synthesised random bases are uneven: each position's base frequencies
+  are measured), and it has this many reads.
+
+Each UMI gets the chance that it is a molecule; UMIs with more than 10 reads,
+or no neighbour with more reads, are molecules. Each 5' end keeps the round(sum
+of the chances) UMIs most likely to be molecules, so that counts stay whole
+numbers. In simulated libraries (8-nt UMIs, 0.1% errors per base) the counts
+are within 1.5% of the true distinct UMIs, at sparse and busy 5' ends alike.
+The model of each BAM file (its error rate, the share of the UMI space its
+UMIs use, the UMIs removed) is in the matrix's provenance (see
+[](outputs.md)).
+
+UMI collisions are not corrected, with or without this option: molecules of
+one position that got the same UMI count once. That matters only at positions
+with thousands of molecules: at 5,000 distinct 8-nt UMIs, about 4% of the
+molecules are missing, more when the UMI bases are uneven, and more with
+shorter UMIs. Correcting it would give fractions of molecules.
+
 The standard protocols (`standard_10x`, `standard_smartseq`, and the bulk
 ones) do not read the UTR's end directly: their reads stop somewhere in the
 UTR, and the read's furthest base estimates how far the molecule reaches.
@@ -137,6 +182,10 @@ utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
 # Bulk 5' library with 7-nt UMIs in the read names, duplicates per 5' end
 utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
     -p bulk_5prime --umi-length 7 -f five_prime_utr -r -o tss.h5ad
+
+# The same, with the UMI errors removed
+utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
+    -p bulk_5prime --umi-length 7 --umi-error-correction -f five_prime_utr -r -o tss.h5ad
 ```
 
 The options that matter most:
@@ -153,6 +202,7 @@ The options that matter most:
 | `--strandedness` | Library strandedness for `truseq`: `reverse` (default), `forward`, or `unstranded`. |
 | `--umi-length` | Length of the UMIs in nt, or `any`, for the protocols that read them from the read name or after a tag. |
 | `--dedup-strategy` | How to remove duplicates by UMI: `keep_first`, `keep_max` or `position` (see above). The default depends on the protocol. |
+| `--umi-error-correction` | Remove UMI errors (see above): with `--dedup-strategy position` and a fixed `--umi-length`. Off by default. |
 | `--batch-merge-method / -m` | How to merge batches: `union` or `intersection`. |
 | `--store-intermediate / -i` | Save intermediate files for resumable workflows. |
 | `--label-batches / -L` | `true` to append the batch to cell barcodes or sample IDs. |

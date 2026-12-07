@@ -3,6 +3,44 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [5.5.0] - 2026-12-07
+
+UMI error correction for bulk 5' libraries, `--umi-error-correction`. It is
+off by default: without it, every protocol gives the same outputs as 5.4.0
+(checked file by file on each protocol's test data; only the version in the
+provenance record differs).
+
+### Added
+
+- **`--umi-error-correction` (`run`, `map-reads`)**: remove UMI errors, the
+  distinct UMIs that a PCR or sequencing error made one base away from a UMI
+  of the same 5' end. With duplicates removed per position they count as
+  molecules: at 0.15% errors per base, 3% to 20% of the distinct UMIs of a
+  bulk 5' library. For each UMI next to one with more reads, utrcalling
+  weighs whether its reads are errors of its neighbours or it is a molecule
+  that got that UMI by chance, with an error rate, a UMI base composition and
+  a distribution of reads per molecule fitted on each BAM file; each 5' end
+  keeps the round(sum of the chances) UMIs most likely to be molecules. Unlike
+  UMI-tools' "directional" method, it keeps the molecules of busy 5' ends,
+  where most UMIs have a neighbour by chance. It needs `--dedup-strategy
+  position` (the default of `bulk_5prime`) and a fixed `--umi-length` (up to
+  12 nt). Ported from the UMI counting of the Cap-Phospho-seq pipeline: on a
+  real library, each 5' end keeps that pipeline's count of real UMIs
+  (rounded) at 99.4% of the 5' ends where both see the same UMIs; in
+  simulated libraries the counts are within 1.5% of the true distinct UMIs.
+  UMI collisions are still not corrected (see the protocols page).
+- Count matrices record, with `--umi-error-correction`, `umi_error_correction`
+  and `umi_error_model` in `.uns["utrcalling"]`: per BAM file, the error rate
+  per base, whether the default rate was used (too few UMIs to measure it,
+  with a warning), the share of the UMI space the UMIs use and the UMIs
+  removed. The read mappings that `map-reads` stores carry it to `count`.
+
+### Changed
+
+- Settings that a protocol refuses, such as `--dedup-strategy` for a protocol
+  without UMIs, end the command with a short error message (exit code 2)
+  instead of a Python traceback.
+
 ## [5.4.0] - 2026-12-04
 
 UMIs for bulk 5' libraries: the protocol `bulk_5prime`, duplicate removal per
