@@ -7,6 +7,7 @@ from cyclopts import App, Group, Parameter
 
 from utrcalling._metadata import __version__ as version
 from utrcalling.commands import call_peaks, count, map_reads, run
+from utrcalling.commands.options import SettingsError
 from utrcalling.commands.process import (
     concatenate,
     filter_sites,
@@ -170,7 +171,16 @@ def main() -> None:
     from utrcalling import show_logo
 
     show_logo()
-    app(update_old_command_lines(sys.argv[1:]))
+    try:
+        app(update_old_command_lines(sys.argv[1:]))
+    except SettingsError as error:  # the user's settings, not a bug: no traceback
+        from rich.console import Console
+        from rich.panel import Panel
+
+        Console(stderr=True).print(
+            Panel(str(error), title="Error", title_align="left", border_style="red")
+        )
+        sys.exit(2)
 
 
 if __name__ == "__main__":

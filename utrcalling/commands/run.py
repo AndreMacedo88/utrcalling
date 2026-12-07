@@ -35,6 +35,7 @@ from utrcalling.commands.options import (
     Strandedness,
     SummarizationLevel,
     UmiLength,
+    create_protocol,
     umi_settings,
 )
 
@@ -106,7 +107,7 @@ def run(
         logger.info(f"║ Argument {arg}: {value}")
 
     # Set up the protocol for this specific run
-    protocol_ = protocol.create(
+    protocol_ = create_protocol(
         protocol_platform,
         int(protocol_version),
         merge_method=batch_merge_method,

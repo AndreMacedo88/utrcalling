@@ -5,8 +5,10 @@ options. Each alias below carries the option's flags, help panel and help text,
 so the three commands describe them the same way.
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
-from typing import Annotated, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
 from cyclopts import Group, Parameter, Token
 
@@ -20,6 +22,9 @@ from utrcalling.core.peak_calling.settings import (
     check_kernel,
     parse_bandwidth,
 )
+
+if TYPE_CHECKING:
+    from utrcalling.core.protocol import Protocol
 
 # Help panels of the pipeline commands, in this order.
 INPUTS = Group("Inputs", sort_key=0)
@@ -111,6 +116,25 @@ def umi_settings(
     if dedup_strategy is not None:
         given["dedup_strategy"] = dedup_strategy
     return given
+
+
+class SettingsError(ValueError):
+    """A command line whose settings a step refuses: `main` reports it without a traceback."""
+
+
+def create_protocol(platform: str, version: int, **settings: Any) -> Protocol:
+    """protocol.create, whose refusals of the settings become SettingsError.
+
+    Raises:
+        SettingsError: If the protocol refuses its settings, such as
+            --dedup-strategy for a protocol without UMIs.
+    """
+    from utrcalling.core import protocol
+
+    try:
+        return protocol.create(platform, version, **settings)
+    except ValueError as error:
+        raise SettingsError(str(error)) from error
 
 
 def lowercase_choice(type_: object, tokens: Sequence[Token]) -> str:

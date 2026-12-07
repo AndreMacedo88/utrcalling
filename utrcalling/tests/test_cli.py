@@ -1,5 +1,6 @@
 """CLI tests: subcommands parse, --help works, and the tool entry points behave."""
 
+import contextlib
 import io
 import json
 import os
@@ -544,6 +545,38 @@ class TestUmiOptions(unittest.TestCase):
         self.assertIn("--umi-length", page)
         self.assertIn("--dedup-strategy", page)
         self.assertIn("bulk_5prime", page)
+
+    def _refusal(self, *options):
+        """Run `run` with *options*: its exit code and its error, on one line."""
+        from utrcalling import runtime
+
+        argv = ["utrcalling", *RUN, *options, "--no-log-file", "-l", "error"]
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            runtime.main()
+        return stop.exception.code, " ".join(stderr.getvalue().replace("│", " ").split())
+
+    def test_refused_protocol_settings_are_clean_errors(self):
+        code, error = self._refusal("-p", "truseq", "--dedup-strategy", "position")
+        self.assertEqual(code, 2)
+        self.assertIn("ProtocolTruseq reads no UMIs, so it cannot remove duplicates", error)
+
+    def test_create_protocol_turns_refusals_into_settings_errors(self):
+        from utrcalling.commands.options import SettingsError, create_protocol
+
+        with self.assertRaisesRegex(SettingsError, "reads no UMIs") as refusal:
+            create_protocol(
+                "truseq",
+                1,
+                annotations=pd.DataFrame({"sample_id": ["S1"]}),
+                dedup_strategy="position",
+            )
+        self.assertIsInstance(refusal.exception, ValueError)
+        self.assertIsInstance(refusal.exception.__cause__, ValueError)
 
 
 class _StopAfterMapping(Exception):

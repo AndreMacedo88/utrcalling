@@ -22,6 +22,7 @@ from utrcalling.commands.options import (
     ProtocolVersion,
     Strandedness,
     UmiLength,
+    create_protocol,
     umi_settings,
 )
 
@@ -57,7 +58,7 @@ def map_reads(
         utr_annotation: GTF file with the genome annotation (plain or gzipped).
     """
 
-    from utrcalling.core import core, protocol, qc, storage
+    from utrcalling.core import core, qc, storage
     from utrcalling.core.module_log import module_logger
 
     # Set up logging
@@ -68,7 +69,7 @@ def map_reads(
         logger.info(f"║ Argument {arg}: {value}\n")
 
     # Set up the protocol for this specific run
-    protocol_ = protocol.create(
+    protocol_ = create_protocol(
         protocol_platform,
         int(protocol_version),
         label_batches=label_batches,
