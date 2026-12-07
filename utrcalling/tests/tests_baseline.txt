@@ -1227,4 +1227,4 @@ utrcalling/tests/test_cli_workflows.py::TestComputeMeanUtrSizesCommand::test_uns
     value_idx = self._prep_dim_index(value.index, attr)
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-= 1098 passed, 2 skipped, 4 warnings, 1480 subtests passed in 218.22s (0:03:38) =
+= 1098 passed, 2 skipped, 4 warnings, 1480 subtests passed in 289.55s (0:04:49) =

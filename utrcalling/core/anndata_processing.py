@@ -199,7 +199,10 @@ def compute_utr_size_means(
 
     var_new = adata.var[~adata.var.index.duplicated(keep="first")].drop("utr_size", axis=1)
 
-    df = adata.to_df()
+    # Not adata.to_df(): anndata 0.14 makes sparse columns, and fails on the
+    # repeated UTR names of the columns.
+    X = adata.X.toarray() if scipy.sparse.issparse(adata.X) else np.asarray(adata.X)
+    df = pd.DataFrame(X, index=adata.obs_names, columns=adata.var_names)
     df_mult = df.mul(adata.var["utr_size"])
 
     df = (

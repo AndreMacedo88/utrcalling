@@ -41,6 +41,12 @@ provenance record differs).
   without UMIs, end the command with a short error message (exit code 2)
   instead of a Python traceback.
 
+### Fixed
+
+- `tools mean-sizes` failed with anndata 0.14 (released on 2026-12-04, for
+  Python 3.13 and later), whose `to_df` cannot hold the repeated UTR names of
+  a raw-sizes matrix.
+
 ## [5.4.0] - 2026-12-04
 
 UMIs for bulk 5' libraries: the protocol `bulk_5prime`, duplicate removal per
