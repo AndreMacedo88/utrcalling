@@ -74,6 +74,37 @@ def mapping_summary(
     return pd.DataFrame([*rows, total], index=index, columns=columns).astype("Int64")
 
 
+def umi_error_models(
+    inputs: Sequence[str], models: Sequence[Mapping[str, float | bool | int]]
+) -> pd.DataFrame:
+    """The UMI error correction of each input, a row per input indexed by ``input``.
+
+    Args:
+        inputs: The input files: BAM files, or stored read mappings.
+        models: For each input, its UMI error model (see
+            utr_mapping.correct_umi_errors): ``error_rate_per_base``,
+            ``default_error_rate_used``, ``effective_umi_space_share`` and
+            ``umis_removed``.
+    """
+    return pd.DataFrame(
+        [dict(model) for model in models], index=pd.Index([*map(str, inputs)], name="input")
+    )
+
+
+def join_umi_error_models(models: Sequence[pd.DataFrame | None]) -> pd.DataFrame | None:
+    """The UMI error models of experiments joined into one count matrix.
+
+    Args:
+        models: Each experiment's UMI error models (see :func:`umi_error_models`).
+
+    Returns:
+        The inputs of all experiments; None if an experiment has none.
+    """
+    if any(model is None for model in models):
+        return None
+    return pd.concat(models)
+
+
 def join_mapping_summaries(summaries: Sequence[pd.DataFrame | None]) -> pd.DataFrame | None:
     """The mapping summary of experiments joined into one count matrix.
 

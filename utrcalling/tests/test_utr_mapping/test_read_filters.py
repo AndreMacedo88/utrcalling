@@ -47,7 +47,7 @@ class _MappingTest(unittest.TestCase):
             for a in sorted(alignments, key=lambda a: a.reference_start):
                 out.write(a)
         pysam.index(path)
-        names, _, sizes, stats = utr_mapping._process_interval_batch(
+        names, _, sizes, stats, _ = utr_mapping._process_interval_batch(
             path, list(intervals.items()), protocol_, protocol_.read_in_pair, batch_idx=None
         )
         return names, sizes, stats

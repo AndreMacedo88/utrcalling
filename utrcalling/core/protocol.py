@@ -27,7 +27,7 @@ import pandas as pd
 from bidict import bidict
 
 # internal packages
-from utrcalling.core import helpers, module_log
+from utrcalling.core import helpers, module_log, umi_correction
 from utrcalling.core.peak_calling import callers, settings
 from utrcalling.core.registry import Registry
 
@@ -196,6 +196,7 @@ class Protocol(ABC, metaclass=CombinedMeta):
         kde_kernel: str = "gaussian",
         umi_length: int | None = None,
         dedup_strategy: str | None = None,
+        umi_error_correction: bool = False,
     ) -> None:
         """Initialize the protocol with pipeline configuration.
 
@@ -226,11 +227,17 @@ class Protocol(ABC, metaclass=CombinedMeta):
             dedup_strategy: How to remove duplicates by UMI, one of
                 UMI_DEDUP_STRATEGIES (see dedup_strategy). None: the
                 protocol's own.
+            umi_error_correction: Whether to remove UMI errors, the UMIs that
+                PCR or sequencing errors make one base away from real ones (see
+                core.umi_correction). Off by default; only with UMIs of a fixed
+                length and duplicates removed per position.
 
         Raises:
             ValueError: If *umi_length* is not a length, or is given to a protocol
-                that takes none; or if *dedup_strategy* is unknown, or is given to
-                a protocol without UMIs.
+                that takes none; if *dedup_strategy* is unknown, or is given to a
+                protocol without UMIs; or if *umi_error_correction* is not a
+                bool, or is on without what it needs (see
+                :meth:`_check_umi_error_correction`).
         """
         self.logger = module_log.module_logger()
 
@@ -254,6 +261,7 @@ class Protocol(ABC, metaclass=CombinedMeta):
                     f"by them ({dedup_strategy})."
                 )
         self._dedup_strategy = dedup_strategy
+        self.umi_error_correction = self._check_umi_error_correction(umi_error_correction)
 
         # set variables from the arguments
         if annotations is None:
@@ -321,7 +329,51 @@ class Protocol(ABC, metaclass=CombinedMeta):
             + f"║ Add a number to batch names while merging batches? {self.label_batches}\n"
             + f"║ Duplicate removal: {self.deduplication}\n"
             + (f"║ UMI length: {self.umi_length or 'any'}\n" if self.takes_umi_length else "")
+            + ("║ UMI error correction: on\n" if self.umi_error_correction else "")
         )
+
+    def _check_umi_error_correction(self, value: bool) -> bool:
+        """*value*, if the protocol's UMIs and duplicate removal let it remove UMI errors.
+
+        The correction needs UMIs, duplicates removed per position (a UMI's
+        neighbours are those of its 5' end) and UMIs of one fixed length, of at
+        most umi_correction.MAX_UMI_LENGTH nt (UMIs are 2-bit integers, and the
+        UMI model enumerates them all).
+
+        Raises:
+            ValueError: If *value* is not a bool, or is True without all of these:
+                the message names each one missing.
+        """
+        if not isinstance(value, bool):
+            raise ValueError(f"UMI error correction {value!r}: give True or False")
+        if not value:
+            return False
+        name = type(self).__name__
+        if not self.has_umi:
+            raise ValueError(f"UMI error correction needs UMIs, and {name} reads none.")
+        missing = []
+        if self.dedup_strategy != "position":
+            missing.append(
+                "duplicates removed per position (--dedup-strategy position; "
+                f"{name} removes them by {self.dedup_strategy})"
+            )
+        if self.umi_length is None:
+            missing.append(
+                "a fixed UMI length (--umi-length N; "
+                + (
+                    f"{name} reads UMIs of any length)"
+                    if self.takes_umi_length
+                    else "only the protocols that read the UMI from the read name or after "
+                    "a tag take one)"
+                )
+            )
+        elif self.umi_length > umi_correction.MAX_UMI_LENGTH:
+            missing.append(
+                f"UMIs of at most {umi_correction.MAX_UMI_LENGTH} nt (they have {self.umi_length})"
+            )
+        if missing:
+            raise ValueError(f"UMI error correction needs {' and '.join(missing)}.")
+        return True
 
     # set-up methods
     def get_sample_names(
@@ -787,6 +839,7 @@ class ProtocolSmartseq(ProtocolThreePrime):
         kde_kernel: str = "gaussian",
         umi_length: int | None = None,
         dedup_strategy: str | None = None,
+        umi_error_correction: bool = False,
     ) -> None:
 
         super().__init__(
@@ -801,6 +854,7 @@ class ProtocolSmartseq(ProtocolThreePrime):
             kde_kernel=kde_kernel,
             umi_length=umi_length,
             dedup_strategy=dedup_strategy,
+            umi_error_correction=umi_error_correction,
         )
 
         if alignments is not None:
@@ -1021,6 +1075,7 @@ class ProtocolCapseq(ProtocolFivePrime):
         kde_kernel: str = "gaussian",
         umi_length: int | None = 8,
         dedup_strategy: str | None = None,
+        umi_error_correction: bool = False,
     ) -> None:
 
         super().__init__(
@@ -1035,6 +1090,7 @@ class ProtocolCapseq(ProtocolFivePrime):
             kde_kernel=kde_kernel,
             umi_length=umi_length,
             dedup_strategy=dedup_strategy,
+            umi_error_correction=umi_error_correction,
         )
 
         if alignments is not None:

@@ -21,6 +21,7 @@ from utrcalling.commands.options import (
     ProtocolPlatform,
     ProtocolVersion,
     Strandedness,
+    UmiErrorCorrection,
     UmiLength,
     create_protocol,
     umi_settings,
@@ -38,6 +39,7 @@ def map_reads(
     strandedness: Strandedness = None,
     umi_length: UmiLength = None,
     dedup_strategy: DedupStrategy = None,
+    umi_error_correction: UmiErrorCorrection = False,
     label_batches: LabelBatches = None,
     log_level: LogLevel = "info",
     no_log_file: NoLogFile = False,
@@ -76,7 +78,7 @@ def map_reads(
         alignments=alignments,
         annotations=annotations_file,
         strandedness=strandedness,
-        **umi_settings(umi_length, dedup_strategy),
+        **umi_settings(umi_length, dedup_strategy, umi_error_correction),
     )
 
     # Get UTR reference data from the organisms GTF annotation file

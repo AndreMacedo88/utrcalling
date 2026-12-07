@@ -199,3 +199,116 @@ class TestMappingSettings(unittest.TestCase):
             with self.subTest(platform=platform):
                 made = _create(platform, version)
                 self.assertDictEqual(utr_mapping.mapping_settings(made), settings)
+
+
+class TestUmiErrorCorrectionSetting(unittest.TestCase):
+    """umi_error_correction: off by default; on only where it can work."""
+
+    def test_off_by_default_everywhere(self):
+        for platform, version in [
+            ("10x", 3),
+            ("5prime10x", 1),
+            ("smartseq", 3),
+            ("smart-seq_cap", 3),
+            ("smart-seq_cap-readname", 3),
+            ("bulk_5prime", 1),
+            ("standard_10x", 3),
+            ("standard_smartseq", 3),
+            ("truseq", 1),
+            ("bulk_pe", 1),
+        ]:
+            with self.subTest(platform=platform):
+                self.assertFalse(_create(platform, version).umi_error_correction)
+
+    def test_on_with_umis_of_a_fixed_length_and_duplicates_per_position(self):
+        for platform, version, settings in [
+            ("bulk_5prime", 1, {"umi_length": 8}),
+            ("bulk_5prime", 1, {"umi_length": 7}),
+            ("smart-seq_cap-readname", 3, {"dedup_strategy": "position"}),  # 8 nt by default
+            ("smart-seq_cap", 3, {"dedup_strategy": "position"}),
+        ]:
+            with self.subTest(platform=platform, **settings):
+                made = _create(platform, version, umi_error_correction=True, **settings)
+                self.assertTrue(made.umi_error_correction)
+
+    def test_other_duplicate_removals_are_refused(self):
+        for strategy in ("keep_first", "keep_max"):
+            with (
+                self.subTest(strategy=strategy),
+                self.assertRaisesRegex(
+                    ValueError,
+                    r"needs duplicates removed per position \(--dedup-strategy position; "
+                    rf"ProtocolBulkFivePrime removes them by {strategy}\)\.",
+                ),
+            ):
+                _create(
+                    "bulk_5prime",
+                    1,
+                    umi_length=8,
+                    dedup_strategy=strategy,
+                    umi_error_correction=True,
+                )
+        # smart-seq_cap-readname removes them by keep_first unless told otherwise.
+        with self.assertRaisesRegex(ValueError, "removes them by keep_first"):
+            _create("smart-seq_cap-readname", umi_error_correction=True)
+
+    def test_protocols_without_umis_are_refused(self):
+        # bulk_pe removes duplicates by fragment: it has no UMIs either.
+        for platform in ("truseq", "bulk_pe", "standard_smartseq"):
+            with (
+                self.subTest(platform=platform),
+                self.assertRaisesRegex(ValueError, r"needs UMIs, and Protocol\w+ reads none\."),
+            ):
+                _create(platform, umi_error_correction=True)
+
+    def test_umis_of_any_length_are_refused(self):
+        for settings in ({}, {"umi_length": None}):
+            with (
+                self.subTest(**settings),
+                self.assertRaisesRegex(
+                    ValueError,
+                    r"needs a fixed UMI length \(--umi-length N; ProtocolBulkFivePrime reads "
+                    r"UMIs of any length\)\.",
+                ),
+            ):
+                _create("bulk_5prime", 1, umi_error_correction=True, **settings)
+        with self.assertRaisesRegex(ValueError, "UMIs of at most 12 nt \\(they have 13\\)"):
+            _create("bulk_5prime", 1, umi_length=13, umi_error_correction=True)
+
+    def test_protocols_that_take_no_umi_length_are_refused(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"needs a fixed UMI length \(--umi-length N; only the protocols that read the UMI "
+            r"from the read name or after a tag take one\)\.",
+        ):
+            _create("10x", 3, dedup_strategy="position", umi_error_correction=True)
+
+    def test_the_message_names_each_missing_condition(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"needs duplicates removed per position \(.*keep_first\) and a fixed UMI length",
+        ):
+            _create("smart-seq_cap-readname", umi_length=None, umi_error_correction=True)
+
+    def test_only_true_or_false(self):
+        with self.assertRaisesRegex(ValueError, "UMI error correction 'yes': give True or False"):
+            _create("bulk_5prime", 1, umi_length=8, umi_error_correction="yes")
+
+    def test_logged_only_when_on(self):
+        with self.assertLogs("utrcalling", level="INFO") as logs:
+            _create("bulk_5prime", 1, umi_length=8, umi_error_correction=True)
+            _create("bulk_5prime", 1, umi_length=8)
+        protocol_logs = [line for line in logs.output if "Protocol:" in line]
+        self.assertIn("║ UMI error correction: on", protocol_logs[0])
+        self.assertNotIn("UMI error correction", protocol_logs[1])
+
+    def test_mapping_settings_record_it_only_when_on(self):
+        on = _create("bulk_5prime", 1, umi_length=8, umi_error_correction=True)
+        self.assertDictEqual(
+            utr_mapping.mapping_settings(on),
+            {"dedup_strategy": "position", "umi_length": 8, "umi_error_correction": True},
+        )
+        off = _create("bulk_5prime", 1, umi_length=8)
+        self.assertDictEqual(
+            utr_mapping.mapping_settings(off), {"dedup_strategy": "position", "umi_length": 8}
+        )

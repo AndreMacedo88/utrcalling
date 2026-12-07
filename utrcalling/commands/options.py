@@ -103,18 +103,22 @@ def umi_length(type_: object, tokens: Sequence[Token]) -> int | str:
 
 
 def umi_settings(
-    umi_length: int | str | None, dedup_strategy: str | None
-) -> dict[str, int | str | None]:
-    """The --umi-length and --dedup-strategy given, as protocol.create takes them.
+    umi_length: int | str | None,
+    dedup_strategy: str | None,
+    umi_error_correction: bool = False,
+) -> dict[str, int | str | bool | None]:
+    """The --umi-length, --dedup-strategy and --umi-error-correction given, as protocol.create takes them.
 
     Leaves out those not given, so that the protocol's own defaults apply;
     `any` becomes None, any length.
     """
-    given: dict[str, int | str | None] = {}
+    given: dict[str, int | str | bool | None] = {}
     if umi_length is not None:
         given["umi_length"] = None if umi_length == ANY_LENGTH else umi_length
     if dedup_strategy is not None:
         given["dedup_strategy"] = dedup_strategy
+    if umi_error_correction:
+        given["umi_error_correction"] = True
     return given
 
 
@@ -238,6 +242,20 @@ DedupStrategy = Annotated[
             "count apart. Bulk libraries need position: a sample's UTR can hold more "
             "molecules than there are UMIs. The default depends on the protocol "
             "(position for bulk_5prime)."
+        ),
+    ),
+]
+UmiErrorCorrection = Annotated[
+    bool,
+    Parameter(
+        group=PROTOCOL,
+        negative="",
+        show_default=False,
+        help=(
+            "Remove UMI errors: distinct UMIs that a PCR or sequencing error made one base "
+            "away from a UMI of the same 5' end. For bulk 5' libraries, with --dedup-strategy "
+            "position (the default of bulk_5prime) and a fixed --umi-length; fitted per BAM "
+            "file. Off by default."
         ),
     ),
 ]

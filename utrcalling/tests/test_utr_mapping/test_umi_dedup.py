@@ -5,10 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pysam
 
-from utrcalling.core import protocol, utr_mapping
+from utrcalling.core import protocol, umi_correction, utr_mapping
 from utrcalling.core.utr_mapping import _IntervalData
 
 # A 5' UTR on the + strand: a read 1 starting at 1100 starts 400 nt before its end.
@@ -48,8 +49,11 @@ class _ReadNameMapping(unittest.TestCase):
             **kwargs,
         )
 
-    def _write(self, alignments):
-        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 10_000}]}
+    def _write(self, alignments, contig_length=10_000):
+        header = {
+            "HD": {"VN": "1.0", "SO": "coordinate"},
+            "SQ": [{"SN": "1", "LN": contig_length}],
+        }
         with pysam.AlignmentFile(self.bam, "wb", header=header) as out:
             for a in sorted(alignments, key=lambda a: a.reference_start):
                 out.write(a)
@@ -58,7 +62,7 @@ class _ReadNameMapping(unittest.TestCase):
     def _map(self, alignments, protocol_):
         """Map *alignments*: (observation ids, UTR sizes, mapping stats)."""
         self._write(alignments)
-        _, observations, sizes, stats = utr_mapping._process_interval_batch(
+        _, observations, sizes, stats, _ = utr_mapping._process_interval_batch(
             self.bam, list(UTR.items()), protocol_, protocol_.read_in_pair, batch_idx=None
         )
         return observations, sizes, stats
@@ -177,3 +181,138 @@ class TestMissingUmiWarning(_ReadNameMapping):
         with self.assertNoLogs("utrcalling", level="WARNING"):
             mappings = self._mapping(reads, protocol_)
         self.assertEqual(len(mappings), 2)
+
+
+def _copies(name, umi, start, reads):
+    """*reads* PCR copies of one molecule: read 1s with the same UMI and 5' end."""
+    return [_read1(f"{name}.{copy}_{umi}", start) for copy in range(reads)]
+
+
+class TestUmiErrorCorrection(_ReadNameMapping):
+    """--umi-error-correction in the read mapping of a BAM file."""
+
+    def setUp(self):
+        super().setUp()
+        self.reads = [
+            *_copies("m1", "ACGTACGT", 1100, 30),
+            *_copies("m1-error", "ACGTACGA", 1100, 1),  # one base off m1, one read
+            *_copies("m2", "ACGTNCGT", 1100, 1),  # an N: kept, outside the models
+            *_copies("m3", "AAAAAAAA", 1200, 12),
+            *_copies("m4", "TTTTTTTT", 1200, 12),
+        ]
+
+    def _mapping(self, protocol_, reads=None, intervals=None, **kwargs):
+        self._write(self.reads if reads is None else reads, **kwargs.pop("bam", {}))
+        return utr_mapping.map_reads_to_utr(
+            self.bam, UTR if intervals is None else intervals, protocol_, **kwargs
+        )
+
+    def test_removes_the_error_and_keeps_the_rest(self):
+        on = self._mapping(
+            self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True), parallel=False
+        )
+        self.assertListEqual(on["utr_size"].tolist(), [400, 400, 300, 300])
+        self.assertListEqual(on["observation_id"].tolist(), ["S1"] * 4)
+        off = self._mapping(self._protocol("bulk_5prime", umi_length=8), parallel=False)
+        self.assertListEqual(off["utr_size"].tolist(), [400, 400, 400, 300, 300])
+
+    def test_records_the_model_only_when_on(self):
+        on = self._mapping(
+            self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True), parallel=False
+        )
+        model = on.attrs["umi_error_model"]
+        self.assertListEqual(
+            list(model),
+            [
+                "error_rate_per_base",
+                "default_error_rate_used",
+                "effective_umi_space_share",
+                "umis_removed",
+            ],
+        )
+        self.assertEqual(model["umis_removed"], 1)
+        # The fit: m1-error's read over 8 bases of the parents' 54 reads (m1, m3, m4).
+        self.assertAlmostEqual(model["error_rate_per_base"], 1 / (8 * 54))
+        self.assertFalse(model["default_error_rate_used"])
+        self.assertTrue(on.attrs["mapping_settings"]["umi_error_correction"])
+        # The mapping summary has its usual steps; its molecules are after the correction.
+        self.assertTupleEqual(tuple(on.attrs["mapping_summary"]), utr_mapping.MAPPING_STEPS)
+        self.assertEqual(on.attrs["mapping_summary"]["reads"], 56)
+        self.assertEqual(on.attrs["mapping_summary"]["molecules"], 4)
+
+        off = self._mapping(self._protocol("bulk_5prime", umi_length=8), parallel=False)
+        self.assertNotIn("umi_error_model", off.attrs)
+        self.assertNotIn("umi_error_correction", off.attrs["mapping_settings"])
+        self.assertEqual(off.attrs["mapping_summary"]["molecules"], 5)
+
+    def test_without_errors_it_keeps_what_position_keeps(self):
+        reads = [r for r in self.reads if "error" not in r.query_name]
+        on = self._mapping(
+            self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True),
+            reads,
+            parallel=False,
+        )
+        off = self._mapping(self._protocol("bulk_5prime", umi_length=8), reads, parallel=False)
+        pd.testing.assert_frame_equal(on, off)
+
+    def test_the_read_loop_counts_reads_per_umi(self):
+        self._write(self.reads)
+        protocol_ = self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True)
+        _, observations, sizes, stats, umi_reads = utr_mapping._process_interval_batch(
+            self.bam, list(UTR.items()), protocol_, "first", batch_idx=None
+        )
+        self.assertListEqual(sizes, [400, 400, 400, 300, 300])  # before the correction
+        self.assertListEqual(observations, ["S1"] * 5)
+        self.assertEqual(stats["molecules"], 5)
+        self.assertListEqual(list(umi_reads.reads), [30, 1, 1, 12, 12])
+        self.assertListEqual(
+            list(umi_reads.umis),
+            [umi_correction.encode_umi(u) for u in ("ACGTACGT", "ACGTACGA")]
+            + [-1]
+            + [umi_correction.encode_umi(u) for u in ("AAAAAAAA", "TTTTTTTT")],
+        )
+        # 5' ends numbered by observation and size: 300 before 400.
+        self.assertListEqual(list(umi_reads.sites), [1, 1, 1, 0, 0])
+        self.assertEqual(umi_reads.n_sites, 2)
+        off = self._protocol("bulk_5prime", umi_length=8)
+        self.assertIsNone(
+            utr_mapping._process_interval_batch(self.bam, list(UTR.items()), off, "first", None)[4]
+        )
+
+    def test_parallel_and_sequential_paths_agree(self):
+        # 60 UTRs, more than the 50 above which intervals are mapped in parallel,
+        # each with a molecule, an error of it and a second molecule.
+        rng = np.random.default_rng(2)
+        intervals, reads = {}, []
+        for number in range(60):
+            start = 1_000 + 1_000 * number
+            intervals[f"UTR{number}"] = utr_mapping._IntervalData("1", start, start + 500, "+")
+            m1, m2 = (int(umi) for umi in rng.choice(4**8, 2, replace=False))
+            error = umi_correction.neighbours(m1, 8)[number % 24]
+            for name, umi, offset, copies in [
+                ("m1", m1, 100, 20 + number),
+                ("e", error, 100, 1),
+                ("m2", m2, 100 + number % 3, 3),
+            ]:
+                umi_bases = umi_correction.decode_umi(umi, 8)
+                reads += _copies(f"u{number}{name}", umi_bases, start + offset, copies)
+        protocol_ = self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True)
+        bam = {"contig_length": 70_000}
+        parallel = self._mapping(protocol_, reads, intervals, bam=bam, parallel=True, n_jobs=2)
+        sequential = self._mapping(protocol_, reads, intervals, bam=bam, parallel=False)
+        pd.testing.assert_frame_equal(parallel, sequential)
+        self.assertDictEqual(parallel.attrs, sequential.attrs)
+        self.assertEqual(parallel.attrs["umi_error_model"]["umis_removed"], 60)
+
+    def test_a_small_library_takes_the_default_error_rate(self):
+        # No UMI has 10 reads: nothing to measure the error rate on.
+        reads = [*_copies("m1", "ACGTACGT", 1100, 5), *_copies("e", "ACGTACGA", 1100, 1)]
+        protocol_ = self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True)
+        with self.assertLogs("utrcalling", level="WARNING") as logs:
+            mappings = self._mapping(protocol_, reads, parallel=False)
+        self.assertIn("Too few UMIs with 10 or more reads", logs.output[0])
+        self.assertIn("the default rate of 0.001 per base was used", logs.output[0])
+        model = mappings.attrs["umi_error_model"]
+        self.assertTrue(model["default_error_rate_used"])
+        self.assertEqual(model["error_rate_per_base"], umi_correction.DEFAULT_ERROR_RATE)
+        self.assertEqual(len(mappings), 1)  # the error of a 5-read UMI, still removed

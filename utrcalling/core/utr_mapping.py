@@ -7,19 +7,22 @@ BED files with UTR regions annotations
 from __future__ import annotations
 
 import logging
+from array import array
 from collections.abc import Sequence
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from itertools import compress
+from typing import TYPE_CHECKING, Any, cast
 
 # data handling tools
 import joblib
+import numpy as np
 import pandas as pd
 import pysam
 
 # QOL tools
 from tqdm import tqdm as std_tqdm
 
-from utrcalling.core import helpers
+from utrcalling.core import helpers, umi_correction
 from utrcalling.core.helpers import (
     JOBLIB_DEFAULT_BACKEND,
     ensure_mapped_reads_dtypes,
@@ -126,6 +129,51 @@ class _IntervalData:
             self.end_d = start - 1
 
 
+class _UmiReads:
+    """The reads of each distinct UMI of each 5' end, for the UMI error correction.
+
+    A 5' end is a (UTR, observation, UTR size). Each interval numbers its 5'
+    ends in order of observation and size, after those of the intervals before
+    it, so the numbers do not depend on the order of the reads.
+    """
+
+    __slots__ = ("n_sites", "reads", "sites", "umis")
+
+    def __init__(self) -> None:
+        self.umis = array("q")  # encoded (see umi_correction.encode_umi)
+        self.reads = array("q")
+        self.sites = array("q")
+        self.n_sites = 0
+
+    def add(self, read_umis: list[str], read_info: list[list[Any]]) -> list[list[Any]]:
+        """Count the reads of each (barcode, UMI, UTR size) of an interval.
+
+        Args:
+            read_umis: The UMI of each read.
+            read_info: The barcodes and the UTR sizes of the reads.
+
+        Returns:
+            The barcodes and UTR sizes of each distinct (barcode, UMI, UTR size),
+            in the order of their first read, as :func:`deduplicate_reads_by_position`
+            keeps them.
+        """
+        counts: dict[tuple[str, str, int], int] = {}
+        for key in zip(read_info[0], read_umis, read_info[1], strict=True):
+            counts[key] = counts.get(key, 0) + 1
+        ends = sorted({(barcode, size) for barcode, _, size in counts})
+        site_of = {end: self.n_sites + number for number, end in enumerate(ends)}
+        self.n_sites += len(ends)
+        barcodes: list[str] = []
+        sizes: list[int] = []
+        for (barcode, umi, size), reads in counts.items():
+            barcodes.append(barcode)
+            sizes.append(size)
+            self.umis.append(umi_correction.encode_umi(umi))
+            self.reads.append(reads)
+            self.sites.append(site_of[barcode, size])
+        return [barcodes, sizes]
+
+
 # ---------------------------------------------------------------------------
 # Interval processing (picklable top-level function for joblib)
 # ---------------------------------------------------------------------------
@@ -138,7 +186,7 @@ def _process_interval_batch(
     read: str,
     batch_idx: str | None,
     show_progress: bool = False,
-) -> tuple[list[str], list[str], list[int], dict[str, int]]:
+) -> tuple[list[str], list[str], list[int], dict[str, int], _UmiReads | None]:
     """Process a batch of UTR intervals from a BAM file.
 
     Each call opens its own pysam file handle so the function is safe for
@@ -153,8 +201,11 @@ def _process_interval_batch(
         show_progress: Whether to show a tqdm progress bar.
 
     Returns:
-        A tuple of (utr_names, observation_ids, utr_sizes, mapping_stats), where
-        mapping_stats counts the alignments at each of MAPPING_STEPS.
+        A tuple of (utr_names, observation_ids, utr_sizes, mapping_stats,
+        umi_reads), where mapping_stats counts the alignments at each of
+        MAPPING_STEPS. With the protocol's UMI error correction, the rows are the
+        distinct UMIs of each 5' end, whose reads umi_reads holds (None without
+        it), and their molecules are counted before the correction.
     """
     # Bitmask flag filtering — varies by read-in-pair mode
     any_read = read == "any"
@@ -181,6 +232,7 @@ def _process_interval_batch(
     use_fragment = protocol.uses_fragment_position
     clamp_bounds = protocol.clamp_out_of_bounds
     dedup_fragments = dedup_strat == "fragment"
+    umi_reads = _UmiReads() if protocol.umi_error_correction else None
 
     all_utr_names: list[str] = []
     all_observation_ids: list[str] = []
@@ -333,10 +385,15 @@ def _process_interval_batch(
                             read_info=[read_barcodes, utr_sizes_from_reads],
                         )
                     elif dedup_strat == "position":
-                        mapped_read_information = deduplicate_reads_by_position(
-                            read_umis=read_umis,
-                            read_info=[read_barcodes, utr_sizes_from_reads],
-                        )
+                        if umi_reads is not None:  # kept apart until the correction
+                            mapped_read_information = umi_reads.add(
+                                read_umis, [read_barcodes, utr_sizes_from_reads]
+                            )
+                        else:
+                            mapped_read_information = deduplicate_reads_by_position(
+                                read_umis=read_umis,
+                                read_info=[read_barcodes, utr_sizes_from_reads],
+                            )
                     else:
                         mapped_read_information = deduplicate_reads(
                             read_umis=read_umis,
@@ -353,7 +410,7 @@ def _process_interval_batch(
                 all_observation_ids.extend(mapped_read_information[0])
                 all_utr_sizes.extend(mapped_read_information[1])
 
-    return all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats
+    return all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats, umi_reads
 
 
 # ---------------------------------------------------------------------------
@@ -415,7 +472,9 @@ def map_reads_to_utr(
         using Categorical dtypes for string columns and int32 for sizes. Its
         ``attrs["mapping_summary"]`` counts the alignments at each of
         MAPPING_STEPS, and ``attrs["mapping_settings"]`` holds the protocol's
-        settings that decide the molecules (see :func:`mapping_settings`).
+        settings that decide the molecules (see :func:`mapping_settings`). With
+        the protocol's UMI error correction, ``attrs["umi_error_model"]`` holds
+        the BAM file's model (see :func:`correct_umi_errors`).
     """
     logger = module_logger()
     logger.info("Extracting reads from %s and mapping them to the reference UTR", bam)
@@ -447,17 +506,32 @@ def map_reads_to_utr(
         all_observation_ids: list[str] = []
         all_utr_sizes: list[int] = []
         mapping_stats = dict.fromkeys(MAPPING_STEPS, 0)
-        for utr_names, obs_ids, utr_sizes, stats in results:
+        umi_reads = []
+        for utr_names, obs_ids, utr_sizes, stats, batch_umi_reads in results:
             all_utr_names.extend(utr_names)
             all_observation_ids.extend(obs_ids)
             all_utr_sizes.extend(utr_sizes)
             for step, count in stats.items():
                 mapping_stats[step] += count
+            umi_reads.append(batch_umi_reads)
     else:
         # Sequential path — single batch with progress bar
-        all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats = _process_interval_batch(
-            bam, interval_items, protocol, read, batch_idx, show_progress=True
+        all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats, batch_umi_reads = (
+            _process_interval_batch(
+                bam, interval_items, protocol, read, batch_idx, show_progress=True
+            )
         )
+        umi_reads = [batch_umi_reads]
+
+    umi_error_model = None
+    if protocol.umi_error_correction:
+        keep, umi_error_model = correct_umi_errors(
+            cast("list[_UmiReads]", umi_reads), cast("int", protocol.umi_length)
+        )
+        all_utr_names = list(compress(all_utr_names, keep))
+        all_observation_ids = list(compress(all_observation_ids, keep))
+        all_utr_sizes = list(compress(all_utr_sizes, keep))
+        mapping_stats["molecules"] -= cast("int", umi_error_model["umis_removed"])
 
     utr_mappings = pd.DataFrame(
         {
@@ -469,10 +543,14 @@ def map_reads_to_utr(
     utr_mappings = ensure_mapped_reads_dtypes(utr_mappings)
     utr_mappings.attrs["mapping_summary"] = mapping_stats
     utr_mappings.attrs["mapping_settings"] = mapping_settings(protocol)
+    if umi_error_model is not None:
+        utr_mappings.attrs["umi_error_model"] = umi_error_model
 
     # most performant method to log
     logger.info("Mapping statistics: %s", mapping_stats)
     _warn_about_missing_umis(bam, mapping_stats, protocol)
+    if umi_error_model is not None:
+        _log_umi_error_model(bam, umi_error_model, mapping_stats["molecules"])
     if logger.isEnabledFor(logging.DEBUG):
         import psutil
 
@@ -485,17 +563,75 @@ def map_reads_to_utr(
     return utr_mappings
 
 
-def mapping_settings(protocol: Protocol) -> dict[str, str | int]:
+def mapping_settings(protocol: Protocol) -> dict[str, str | int | bool]:
     """The settings of *protocol* that decide which molecules the read mappings hold.
 
     ``dedup_strategy``: how duplicates were removed (``none`` without UMIs or
     fragments); ``umi_length``, for the protocols that take one: the UMIs'
-    length in nt, or ``any``.
+    length in nt, or ``any``; ``umi_error_correction``, only when it is on.
     """
-    settings: dict[str, str | int] = {"dedup_strategy": protocol.deduplication}
+    settings: dict[str, str | int | bool] = {"dedup_strategy": protocol.deduplication}
     if protocol.takes_umi_length:
         settings["umi_length"] = "any" if protocol.umi_length is None else protocol.umi_length
+    if protocol.umi_error_correction:
+        settings["umi_error_correction"] = True
     return settings
+
+
+def correct_umi_errors(
+    umi_reads: Sequence[_UmiReads], umi_length: int
+) -> tuple[np.ndarray, dict[str, float | bool | int]]:
+    """Which distinct UMIs of a BAM file's 5' ends are molecules (see core.umi_correction).
+
+    One model per BAM file, a library, fitted on all its 5' ends. UTR regions do
+    not overlap on a strand and 5' protocols are stranded, so each genomic 5'
+    end is one 5' end here, and enters the model once.
+
+    Args:
+        umi_reads: The reads of the distinct UMIs, from each batch of intervals
+            in order.
+        umi_length: The UMIs' length.
+
+    Returns:
+        A boolean per distinct UMI, in the order of the batches, True for the
+        kept ones; and the model: ``error_rate_per_base``,
+        ``default_error_rate_used``, ``effective_umi_space_share`` and
+        ``umis_removed``.
+    """
+    sites = []
+    offset = 0
+    for part in umi_reads:
+        sites.append(np.frombuffer(part.sites, dtype=np.int64) + offset)
+        offset += part.n_sites
+    return umi_correction.correct(
+        np.concatenate(sites),
+        np.concatenate([np.frombuffer(part.umis, dtype=np.int64) for part in umi_reads]),
+        np.concatenate([np.frombuffer(part.reads, dtype=np.int64) for part in umi_reads]),
+        umi_length,
+    )
+
+
+def _log_umi_error_model(bam: str, model: dict[str, float | bool | int], molecules: int) -> None:
+    """Log the UMI error correction of a BAM file; warn if it had to assume the error rate."""
+    logger = module_logger()
+    logger.info(
+        "UMI error correction of %s: %d of %d distinct UMIs removed as errors (UMI error "
+        "rate %.2g per base; the UMIs use %.0f%% of the UMI space)",
+        bam,
+        model["umis_removed"],
+        molecules + cast("int", model["umis_removed"]),
+        model["error_rate_per_base"],
+        100 * cast("float", model["effective_umi_space_share"]),
+    )
+    if model["default_error_rate_used"]:
+        logger.warning(
+            "Too few UMIs with %d or more reads at 5' ends with %d to %d UMIs in %s to measure "
+            "the UMI error rate (a small library?): the default rate of %.2g per base was used",
+            umi_correction.PARENT_READS,
+            *umi_correction.SPARSE_UMIS,
+            bam,
+            umi_correction.DEFAULT_ERROR_RATE,
+        )
 
 
 def _warn_about_missing_umis(bam: str, mapping_stats: dict[str, int], protocol: Protocol) -> None:

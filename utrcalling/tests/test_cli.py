@@ -545,6 +545,28 @@ class TestUmiOptions(unittest.TestCase):
         self.assertIn("--umi-length", page)
         self.assertIn("--dedup-strategy", page)
         self.assertIn("bulk_5prime", page)
+        self.assertIn("--umi-error-correction", page)
+        self.assertNotIn("--no-umi-error-correction", page)
+
+    def test_umi_error_correction_is_an_opt_in_flag(self):
+        from cyclopts import CycloptsError
+
+        for argv in (RUN, MAP_READS):
+            with self.subTest(command=argv[0]):
+                self.assertFalse(_parse(*argv)[1]["umi_error_correction"])
+                self.assertTrue(_parse(*argv, "--umi-error-correction")[1]["umi_error_correction"])
+                with self.assertRaises(CycloptsError):
+                    _parse(*argv, "--no-umi-error-correction")
+
+    def test_umi_error_correction_reaches_the_protocol_only_when_given(self):
+        from utrcalling.commands.map_reads import map_reads
+        from utrcalling.commands.run import run
+
+        for tool in (run, map_reads):
+            with self.subTest(tool=tool.__name__):
+                kwargs = self._protocol_kwargs(tool, umi_length=8, umi_error_correction=True)
+                self.assertIs(kwargs["umi_error_correction"], True)
+                self.assertNotIn("umi_error_correction", self._protocol_kwargs(tool))
 
     def _refusal(self, *options):
         """Run `run` with *options*: its exit code and its error, on one line."""
@@ -559,6 +581,29 @@ class TestUmiOptions(unittest.TestCase):
         ):
             runtime.main()
         return stop.exception.code, " ".join(stderr.getvalue().replace("│", " ").split())
+
+    def test_refused_umi_error_corrections_are_clean_errors(self):
+        for options, message in [
+            (
+                ["-p", "bulk_5prime"],
+                "needs a fixed UMI length (--umi-length N; ProtocolBulkFivePrime reads UMIs of "
+                "any length).",
+            ),
+            (["-p", "bulk_5prime", "--umi-length", "any"], "needs a fixed UMI length"),
+            (
+                ["-p", "bulk_5prime", "--umi-length", "8", "--dedup-strategy", "keep_max"],
+                "needs duplicates removed per position (--dedup-strategy position; "
+                "ProtocolBulkFivePrime removes them by keep_max).",
+            ),
+            (["-p", "smart-seq_cap-readname"], "removes them by keep_first"),
+            (["-p", "truseq"], "needs UMIs, and ProtocolTruseq reads none."),
+        ]:
+            with self.subTest(options=options):
+                code, error = self._refusal(*options, "--umi-error-correction")
+                self.assertEqual(code, 2)
+                self.assertIn("Error", error)
+                self.assertIn(message, error)
+                self.assertNotIn("Traceback", error)
 
     def test_refused_protocol_settings_are_clean_errors(self):
         code, error = self._refusal("-p", "truseq", "--dedup-strategy", "position")
@@ -762,6 +807,32 @@ class TestCountRecordsTheUtrEnd(unittest.TestCase):
         self.assertEqual(info["dedup_strategy"], "position")
         self.assertEqual(info["umi_length"], 8)
         self.assertEqual(self._count("bulk_5prime")["umi_length"], "any")
+        self.assertNotIn("umi_error_correction", info)
+        self.assertNotIn("umi_error_model", info)
+
+    def test_umi_error_correction(self):
+        info = self._count("bulk_5prime", umi_length=8, umi_error_correction=True)
+        self.assertIs(info["umi_error_correction"], True)
+        models = info["umi_error_model"]
+        self.assertListEqual(
+            list(models.columns),
+            [
+                "error_rate_per_base",
+                "default_error_rate_used",
+                "effective_umi_space_share",
+                "umis_removed",
+            ],
+        )
+        self.assertEqual(models.index.name, "input")
+        self.assertEqual(len(models), 1)
+        self.assertTrue(models.index[0].endswith("mappings.parquet"))
+        # The test BAM file is small: too few UMIs to measure the error rate.
+        self.assertTrue(models["default_error_rate_used"].iloc[0])
+        # The molecules of the mapping summary are those left after the correction
+        # (none removed here: the test reads have no UMI errors).
+        off = self._count("bulk_5prime", umi_length=8)["mapping_summary"]
+        removed = off.loc["total", "molecules"] - info["mapping_summary"].loc["total", "molecules"]
+        self.assertEqual(removed, models["umis_removed"].iloc[0])
 
 
 class TestConcatenateRecord(unittest.TestCase):
@@ -792,6 +863,45 @@ class TestConcatenateRecord(unittest.TestCase):
         info = provenance.recorded(ad.read_h5ad(tmpdir / "both.h5ad"))
         self.assertEqual(info["matrix"], "raw_sizes")
         self.assertNotIn("mapping_summary", info)
+
+    def _umi_error_models(self, *with_models):
+        """Join a matrix per entry, with UMI error models if True: the joined record."""
+        from utrcalling import runtime
+        from utrcalling.core import provenance, qc
+
+        tmpdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmpdir)
+        var = pd.DataFrame({"utr_name": ["A"], "utr_size": [10]}, index=["A_1-10"])
+        paths = []
+        for number, with_model in enumerate(with_models):
+            adata = ad.AnnData(
+                X=np.ones((1, 1), dtype=np.int32), obs=pd.DataFrame(index=[f"S{number}"]), var=var
+            )
+            model = {
+                "error_rate_per_base": 0.001 * (number + 1),
+                "default_error_rate_used": False,
+                "effective_umi_space_share": 0.75,
+                "umis_removed": number,
+            }
+            models = qc.umi_error_models([f"S{number}.bam"], [model]) if with_model else None
+            with mock.patch.object(sys, "argv", ["utrcalling", "run"]):
+                provenance.record(adata, matrix="raw_sizes", umi_error_model=models)
+            paths.append(str(tmpdir / f"S{number}.h5ad"))
+            adata.write_h5ad(paths[-1])
+        argv = ["utrcalling", "process", "concatenate", "-o", str(tmpdir / "all.h5ad"), "-i"]
+        with mock.patch.object(sys, "argv", argv + paths):
+            runtime.main()
+        return provenance.recorded(ad.read_h5ad(tmpdir / "all.h5ad"))
+
+    def test_umi_error_models_of_every_experiment(self):
+        models = self._umi_error_models(True, True)["umi_error_model"]
+        self.assertListEqual(models.index.tolist(), ["S0.bam", "S1.bam"])
+        self.assertListEqual(models["umis_removed"].tolist(), [0, 1])
+        self.assertListEqual(models["error_rate_per_base"].tolist(), [0.001, 0.002])
+
+    def test_an_experiment_without_umi_error_models_leaves_none(self):
+        self.assertNotIn("umi_error_model", self._umi_error_models(True, False))
+        self.assertNotIn("umi_error_model", self._umi_error_models(False, True))
 
 
 class TestScoreBandwidthsCommand(unittest.TestCase):

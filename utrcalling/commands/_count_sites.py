@@ -39,9 +39,10 @@ def count_sites(
     Writes the sites (KDE peaks) to *out*. With *raw_sizes*, writes the raw UTR
     sizes to *out* and the peaks to ``<out stem>_kde.h5ad``. Each matrix records
     how it was made (see core.provenance), with *settings*, how the reads were
-    deduplicated (see core.utr_mapping.mapping_settings) and the mapping summary
+    deduplicated (see core.utr_mapping.mapping_settings), the mapping summary
     (see core.qc.mapping_summary), which also goes to
-    ``<out stem>_mapping_summary.tsv``.
+    ``<out stem>_mapping_summary.tsv``, and, with the UMI error correction, its
+    model for each input (see core.qc.umi_error_models).
 
     Args:
         read_mappings: One table of read mappings per input, or one table.
@@ -81,6 +82,7 @@ def count_sites(
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
+    umi_error_models = [frame.attrs.get("umi_error_model") for frame in frames]
     if len(frames) > 1:
         read_mappings = core.merge_samples_utr_sizes(
             utr_sizes_counts=frames, protocol=protocol_, store=store_intermediate
@@ -112,6 +114,8 @@ def count_sites(
         # Which end of the UTR its sizes count from: the 5' end for 3' UTRs.
         "utr_end": protocol_.utr_end,
     }
+    if all(model is not None for model in umi_error_models):  # the UMI error correction was on
+        settings["umi_error_model"] = qc.umi_error_models(inputs, umi_error_models)
 
     def add_mapping_summary(adata: anndata.AnnData) -> None:
         """Count the molecules of the first matrix: raw sizes and peaks have the same."""

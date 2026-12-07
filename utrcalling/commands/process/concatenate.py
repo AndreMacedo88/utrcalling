@@ -31,10 +31,16 @@ def concatenate(
     adata_list = [helpers.check_if_path_and_open(path_, method="h5ad") for path_ in input_paths]
     adata_result = ap.concatenate_adata(adata_list=adata_list)
     # The record of the first experiment (the others were made the same way),
-    # with the mapping summaries of all of them.
-    summaries = [provenance.recorded(adata).get("mapping_summary") for adata in adata_list]
-    joined = qc.join_mapping_summaries(summaries)
-    provenance.record(adata_result, source=adata_list[0], mapping_summary=joined)
-    if joined is None:  # some experiment has none: a part would mislead
+    # with the mapping summaries and UMI error models of all of them.
+    records = [provenance.recorded(adata) for adata in adata_list]
+    joined = qc.join_mapping_summaries([record.get("mapping_summary") for record in records])
+    models = qc.join_umi_error_models([record.get("umi_error_model") for record in records])
+    provenance.record(
+        adata_result, source=adata_list[0], mapping_summary=joined, umi_error_model=models
+    )
+    # Where some experiment has none, a part would mislead.
+    if joined is None:
         adata_result.uns[provenance.KEY].pop("mapping_summary", None)
+    if models is None:
+        adata_result.uns[provenance.KEY].pop("umi_error_model", None)
     adata_result.write_h5ad(out_path)
