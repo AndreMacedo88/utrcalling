@@ -11,8 +11,10 @@ import gzip
 import heapq
 import io
 import re
+from dataclasses import dataclass
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from utrcalling.core.module_log import module_logger
@@ -25,6 +27,9 @@ UTR_ATTRIBUTES = ("gene_id", "transcript_id", "gene_name")
 BED_COLUMNS = ["chrom", "start", "end", "name", "score", "strand", "thickStart", "thickEnd"]
 # An exon's gene, as read_exons reads it: the value of gene_id, quoted or not.
 _GENE_ID = re.compile(r'(?:^|;)\s*gene_id "?([^";]*)"?')
+_TRANSCRIPT_ID = re.compile(r'(?:^|;)\s*transcript_id "?([^";]*)"?')
+_TRANSCRIPT_BIOTYPE = re.compile(r'(?:^|;)\s*transcript_(?:biotype|type) "?([^";]*)"?')
+_GENE_NAME = re.compile(r'(?:^|;)\s*gene_name "?([^";]*)"?')
 
 
 def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
@@ -75,19 +80,30 @@ def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
     return table
 
 
-def read_exons(gtf_file: str) -> pd.DataFrame:
+def read_exons(gtf_file: str, transcripts: bool = False) -> pd.DataFrame:
     """The exons of a GTF file, with only what UTR extensions need: much lighter than read_gtf.
 
     Args:
         gtf_file: Path to a GTF annotation file (plain or gzipped).
+        transcripts: Whether to read each exon's transcript too, for the
+            exons of non-coding genes (see :func:`noncoding_ends`).
 
     Returns:
         A row per exon, with ``seqname``, ``start`` and ``end`` (1-based,
-        inclusive), ``strand`` and ``gene_id`` ("" for exons without one).
+        inclusive), ``strand`` and ``gene_id``; with *transcripts*, also
+        ``transcript_id``, ``biotype`` (``transcript_biotype``, as Ensembl
+        names it, or ``transcript_type``, as GENCODE does) and ``gene_name``.
+        Missing attributes are "".
     """
     opener = gzip.open if str(gtf_file).endswith(".gz") else open
     columns: dict[str, list[str]] = {name: [] for name in ("seqname", "start", "end", "strand")}
     attributes = {"gene_id": _GENE_ID}
+    if transcripts:
+        attributes |= {
+            "transcript_id": _TRANSCRIPT_ID,
+            "biotype": _TRANSCRIPT_BIOTYPE,
+            "gene_name": _GENE_NAME,
+        }
     columns |= {name: [] for name in attributes}
     with opener(gtf_file, "rt") as gtf:
         for line in gtf:
@@ -107,6 +123,113 @@ def read_exons(gtf_file: str) -> pd.DataFrame:
     exons["start"] = exons["start"].astype(np.int64)
     exons["end"] = exons["end"].astype(np.int64)
     return exons
+
+
+# The transcript biotypes whose end exons --include-noncoding adds by default.
+DEFAULT_NONCODING_BIOTYPES = ("lncRNA",)
+# The ends of the UTRs that protocols' reads mark (Protocol.utr_end).
+UTR_ENDS = ("three_prime", "five_prime")
+
+
+@dataclass(frozen=True)
+class Noncoding:
+    """Which non-coding transcripts add their end exons to the UTRs (see :func:`noncoding_ends`).
+
+    Attributes:
+        utr_end: The end of the transcripts that the protocol's reads mark
+            (Protocol.utr_end): ``five_prime`` takes their first exons,
+            ``three_prime`` their last.
+        biotypes: The transcript biotypes to take.
+    """
+
+    utr_end: str
+    biotypes: tuple[str, ...] = DEFAULT_NONCODING_BIOTYPES
+
+    def __post_init__(self) -> None:
+        if self.utr_end not in UTR_ENDS:
+            raise ValueError(f"utr_end {self.utr_end!r}: expected three_prime or five_prime")
+        if len(self.biotypes) == 0:
+            raise ValueError("Non-coding transcripts: give at least one biotype")
+
+    def settings(self) -> dict[str, list[str]]:
+        """The settings that the provenance records."""
+        return {"noncoding_biotypes": list(self.biotypes)}
+
+
+def noncoding_ends(exons: pd.DataFrame, utrs: pd.DataFrame, noncoding: Noncoding) -> pd.DataFrame:
+    """The end exons of non-coding transcripts, as UTR features of the reference.
+
+    Non-coding genes have no UTRs, so utrcalling cannot see the ends of their
+    transcripts. This takes the exon that holds the end the protocol's reads
+    mark: the first exon of each transcript for 5' protocols, its last for 3'
+    protocols, as 5'UTRs and 3'UTRs hold them for coding transcripts. Only the
+    transcripts of *noncoding.biotypes*, of genes without UTR features in
+    *utrs*, and only exons that overlap no exon of a gene with UTR features on
+    their strand: the UTRs of coding genes stay as they are.
+
+    Args:
+        exons: The exons of the annotation, with transcripts (see
+            :func:`read_exons`).
+        utrs: The UTR features of the annotation.
+        noncoding: Which transcripts, and which end.
+
+    Returns:
+        A row per end exon, with the columns of the UTR features that the
+        reference keeps: seqname, start, end, gene_id, score (NaN), strand,
+        transcript_id and gene_name.
+    """
+    coding_genes = set(utrs["gene_id"].astype(str))
+    chosen = exons[
+        exons["biotype"].isin(noncoding.biotypes)
+        & ~exons["gene_id"].isin(coding_genes)
+        & (exons["transcript_id"] != "")
+        & exons["strand"].isin(["+", "-"])
+    ]
+    if len(chosen) == 0:
+        module_logger().warning(
+            "No transcripts of the biotypes %s in the annotation, outside genes with UTRs "
+            "(utrcalling reads transcript_biotype or transcript_type).",
+            ", ".join(noncoding.biotypes),
+        )
+    # The first exon (5') or the last (3'), in the transcript's direction.
+    lower = (chosen["strand"] == "+") == (noncoding.utr_end == "five_prime")
+    order = np.where(lower, chosen["start"], -chosen["end"])
+    ends = (
+        chosen.assign(order=order)
+        .sort_values(["transcript_id", "order"], kind="stable")
+        .drop_duplicates("transcript_id")
+    )
+    coding_exons = exons[exons["gene_id"].isin(coding_genes)]
+    ends = ends[~_overlaps(ends, coding_exons)]
+    return pd.DataFrame(
+        {
+            "seqname": ends["seqname"].to_numpy(),
+            "start": ends["start"].to_numpy(np.int64),
+            "end": ends["end"].to_numpy(np.int64),
+            "gene_id": ends["gene_id"].to_numpy(),
+            "score": np.full(len(ends), np.nan, dtype=np.float32),
+            "strand": ends["strand"].to_numpy(),
+            "transcript_id": ends["transcript_id"].to_numpy(),
+            "gene_name": ends["gene_name"].to_numpy(),
+        }
+    )
+
+
+def _overlaps(regions: pd.DataFrame, others: pd.DataFrame) -> npt.NDArray[np.bool_]:
+    """Whether each region overlaps one of *others* on its chromosome and strand."""
+    found = np.zeros(len(regions), dtype=bool)
+    groups = others.groupby(["seqname", "strand"], sort=False).indices
+    for key, rows in regions.groupby(["seqname", "strand"], sort=False).indices.items():
+        if key not in groups:
+            continue
+        group = others.iloc[groups[key]].sort_values("start", kind="stable")
+        starts = group["start"].to_numpy()
+        highest_end = np.maximum.accumulate(group["end"].to_numpy())
+        # The last exon starting at or before each region's end reaches its start?
+        last = np.searchsorted(starts, regions["end"].to_numpy()[rows], side="right") - 1
+        reach = np.where(last >= 0, highest_end[np.maximum(last, 0)], -1)
+        found[rows] = reach >= regions["start"].to_numpy()[rows]
+    return found
 
 
 def _expand_attributes(attribute_strings: pd.Series) -> dict[str, list[str]]:

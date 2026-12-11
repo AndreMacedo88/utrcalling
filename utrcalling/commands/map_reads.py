@@ -17,15 +17,18 @@ from utrcalling.commands.options import (
     ExtendUtrs,
     ExtensionGap,
     Feature,
+    IncludeNoncoding,
     LabelBatches,
     LogLevel,
     NoLogFile,
+    NoncodingBiotypes,
     ProtocolPlatform,
     ProtocolVersion,
     Strandedness,
     UmiErrorCorrection,
     UmiLength,
     create_protocol,
+    noncoding_ends,
     umi_settings,
     utr_extension,
 )
@@ -39,6 +42,8 @@ def map_reads(
     feature: Feature = "three_prime_utr",
     extend_utrs: ExtendUtrs = 0,
     extension_gap: ExtensionGap = None,
+    include_noncoding: IncludeNoncoding = False,
+    noncoding_biotypes: NoncodingBiotypes = None,
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
@@ -93,6 +98,7 @@ def map_reads(
         feature,
         store=True,
         extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
+        noncoding=noncoding_ends(include_noncoding, noncoding_biotypes, protocol_),
     )
 
     # Map to the reference UTR the reads that properly aligned to genome

@@ -116,10 +116,12 @@ class _Gtf(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def _reference(self, text, feature, extension=None):
+    def _reference(self, text, feature, extension=None, noncoding=None):
         path = self.tmp / "annotation.gtf"
         path.write_text(text)
-        return core.prepare_utr_reference_regions(str(path), feature, extension=extension)
+        return core.prepare_utr_reference_regions(
+            str(path), feature, extension=extension, noncoding=noncoding
+        )
 
 
 class TestExtendRegions(_Gtf):
@@ -231,7 +233,122 @@ class TestExtendRegions(_Gtf):
         self.assertEqual(utr_extension.chromosome_lengths(str(bam)), {"1": 500, "2": 70})
 
 
+def _noncoding_line(start, end, strand, gene, transcript, biotype):
+    """An exon of a non-coding transcript, in Ensembl's attributes."""
+    return (
+        f"1\ttest\texon\t{start}\t{end}\t.\t{strand}\t.\t"
+        f'gene_id "{gene}"; transcript_id "{transcript}"; gene_name "{gene.lower()}"; '
+        f'transcript_biotype "{biotype}";\n'
+    )
+
+
+# A coding gene A (+, 5'UTR 1000-1100, 3'UTR 1250-1300), lncRNA genes L (+, two isoforms whose
+# first exons overlap; last exon 3500-3600) and O (+, its first exon inside
+# A's exon), a lncRNA P on - (first exon 8000-8100, its 5' end at 8100) and a
+# snoRNA S.
+NONCODING_GTF = "".join(
+    [
+        _line("exon", 1000, 1300, "+", "A", "TA1"),
+        _line("five_prime_utr", 1000, 1100, "+", "A", "TA1"),
+        _line("three_prime_utr", 1250, 1300, "+", "A", "TA1"),
+        _noncoding_line(3000, 3100, "+", "L", "TL1", "lncRNA"),
+        _noncoding_line(3500, 3600, "+", "L", "TL1", "lncRNA"),
+        _noncoding_line(2950, 3050, "+", "L", "TL2", "lncRNA"),
+        _noncoding_line(3500, 3550, "+", "L", "TL2", "lncRNA"),
+        _noncoding_line(1200, 1250, "+", "O", "TO1", "lncRNA"),
+        _noncoding_line(1600, 1700, "+", "O", "TO1", "lncRNA"),
+        _noncoding_line(7000, 7100, "-", "P", "TP1", "lncRNA"),
+        _noncoding_line(8000, 8100, "-", "P", "TP1", "lncRNA"),
+        _noncoding_line(6000, 6080, "+", "S", "TS1", "snoRNA"),
+    ]
+)
+
+
+class TestNoncodingGenes(_Gtf):
+    def _reference(self, feature="five_prime_utr", utr_end="five_prime", **kwargs):
+        noncoding = utr_reference.Noncoding(utr_end=utr_end, **kwargs)
+        return super()._reference(NONCODING_GTF, feature, noncoding=noncoding)
+
+    def test_first_exons_of_lncrnas_for_5_prime_data(self):
+        regions = self._reference()
+        self.assertListEqual(list(regions.index), ["A", "L", "P"])
+        # L: the first exons of both isoforms, merged; P (-): its exon at the 5' end.
+        coordinates = regions[["start", "end", "strand"]].to_dict("index")
+        self.assertEqual(coordinates["L"], {"start": 2950, "end": 3100, "strand": "+"})
+        self.assertEqual(coordinates["P"], {"start": 8000, "end": 8100, "strand": "-"})
+        self.assertEqual(regions.loc["L", "transcript_id"], "TL1,TL2")
+        self.assertEqual(regions.loc["L", "gene_name"], "l")
+        self.assertListEqual(regions.noncoding.tolist(), [False, True, True])
+        self.assertEqual(regions.attrs["utr_reference"], {"noncoding_biotypes": ["lncRNA"]})
+
+    def test_last_exons_for_3_prime_data(self):
+        regions = self._reference("three_prime_utr", "three_prime")
+        # O's first exon overlaps A's exon, but its last exon does not; P (-) ends at 7000.
+        coordinates = regions[["start", "end"]].to_dict("index")
+        self.assertEqual(
+            coordinates,
+            {
+                "A": {"start": 1250, "end": 1300},
+                "O": {"start": 1600, "end": 1700},
+                "L": {"start": 3500, "end": 3600},
+                "P": {"start": 7000, "end": 7100},
+            },
+        )
+        self.assertListEqual(list(regions.index), ["A", "O", "L", "P"])
+
+    def test_other_biotypes(self):
+        regions = self._reference(biotypes=("snoRNA", "lncRNA"))
+        self.assertListEqual(list(regions.index), ["A", "L", "S", "P"])
+        self.assertEqual(
+            regions.attrs["utr_reference"], {"noncoding_biotypes": ["snoRNA", "lncRNA"]}
+        )
+
+    def test_with_an_extension(self):
+        path = self.tmp / "annotation.gtf"
+        path.write_text(NONCODING_GTF)
+        regions = core.prepare_utr_reference_regions(
+            str(path),
+            "five_prime_utr",
+            extension=Extension(300, "five_prime"),
+            noncoding=utr_reference.Noncoding(utr_end="five_prime"),
+        )
+        # L and A reach 300 nt upstream of their 5' ends, P (-) 300 nt past its end.
+        self.assertEqual(regions.loc["L", "start"], 2650)
+        self.assertEqual(regions.loc["P", "end"], 8400)
+        self.assertEqual(regions.loc["A", "start"], 700)
+        self.assertEqual(
+            regions.attrs["utr_reference"],
+            {"extend_utrs": 300, "extension_gap": 20, "noncoding_biotypes": ["lncRNA"]},
+        )
+
+    def test_biotypes_missing_from_the_annotation(self):
+        with self.assertLogs("utrcalling", "WARNING") as logs:
+            regions = self._reference(biotypes=("antisense",))
+        self.assertListEqual(list(regions.index), ["A"])
+        self.assertIn("No transcripts of the biotypes antisense", "\n".join(logs.output))
+
+    def test_settings_are_checked(self):
+        with self.assertRaisesRegex(ValueError, "expected three_prime or five_prime"):
+            utr_reference.Noncoding(utr_end="middle")
+        with self.assertRaisesRegex(ValueError, "at least one biotype"):
+            utr_reference.Noncoding(utr_end="five_prime", biotypes=())
+
+
 class TestReadExons(_Gtf):
+    def test_with_transcripts(self):
+        text = _noncoding_line(10, 20, "+", "L", "TL1", "lncRNA") + (
+            '1\tx\texon\t30\t40\t.\t-\t.\tgene_id "G"; transcript_type "snRNA";\n'
+        )
+        path = self.tmp / "a.gtf"
+        path.write_text(text)
+        exons = utr_reference.read_exons(str(path), transcripts=True)
+        self.assertListEqual(exons.transcript_id.tolist(), ["TL1", ""])
+        self.assertListEqual(exons.biotype.tolist(), ["lncRNA", "snRNA"])  # Ensembl, GENCODE
+        self.assertListEqual(exons.gene_name.tolist(), ["l", ""])
+        self.assertListEqual(
+            list(utr_reference.read_exons(str(path)).columns), list(exons.columns[:5])
+        )
+
     def test_plain_and_gzipped(self):
         text = (
             "#!genome-build GRCm39\n"
@@ -586,6 +703,31 @@ class TestExtendUtrsCommand(unittest.TestCase):
         self.assertEqual(genes.X.sum(), 5)
         self.assertNotIn("in_extension", genes.var)  # gene-level sizes join a gene's UTRs
 
+    def test_noncoding_genes(self):
+        # A lncRNA L on + whose first exon (2001-2100) holds the 5' ends at 2050.
+        self.gtf.write_text(
+            BULK_5PRIME_GTF
+            + _noncoding_line(2001, 2100, "+", "L", "TL1", "lncRNA")
+            + _noncoding_line(2501, 2600, "+", "L", "TL1", "lncRNA")
+        )
+        bam = pysam.AlignmentFile(str(self.bam))
+        reads = [read for read in bam]
+        bam.close()
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 3000}]}
+        with pysam.AlignmentFile(str(self.bam), "wb", header=header) as out:
+            for read in [*reads, _read1("r7_AAAA", 2050), _read1("r8_CCCC", 2050)]:
+                out.write(read)
+        pysam.index(str(self.bam))
+        plain = self._run("coding.h5ad")
+        self.assertListEqual(plain.var.utr_name.tolist(), ["A"])
+        both = self._run("both.h5ad", "--include-noncoding")
+        self.assertListEqual(both.var.utr_name.tolist(), ["A", "L"])
+        self.assertListEqual(both.var.noncoding.tolist(), [False, True])
+        self.assertListEqual(both.var.utr_size.tolist(), [50, 50])  # from the exon's 3' end
+        self.assertListEqual(list(both.uns["utrcalling"]["noncoding_biotypes"]), ["lncRNA"])
+        others = self._run("others.h5ad", "--include-noncoding", "--noncoding-biotypes", "snoRNA")
+        self.assertListEqual(others.var.utr_name.tolist(), ["A"])
+
     def test_option_values(self):
         from utrcalling import runtime
 
@@ -625,6 +767,10 @@ class TestExtendUtrsCommand(unittest.TestCase):
         error = " ".join(stderr.getvalue().replace("│", " ").split())
         self.assertNotIn("Traceback", error)
         return error
+
+    def test_biotypes_without_noncoding_genes_are_refused(self):
+        error = self._refusal("--noncoding-biotypes", "lncRNA")
+        self.assertIn("--noncoding-biotypes needs --include-noncoding", error)
 
     def test_a_gap_without_an_extension_is_refused(self):
         error = self._refusal("--extension-gap", "10")

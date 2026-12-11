@@ -26,6 +26,7 @@ from utrcalling.core.peak_calling.settings import (
 if TYPE_CHECKING:
     from utrcalling.core.protocol import Protocol
     from utrcalling.core.utr_extension import Extension as UtrExtension
+    from utrcalling.core.utr_reference import Noncoding
 
 # Help panels of the pipeline commands, in this order.
 INPUTS = Group("Inputs", sort_key=0)
@@ -175,6 +176,27 @@ def utr_extension(
     )
 
 
+def noncoding_ends(
+    include_noncoding: bool, noncoding_biotypes: Sequence[str] | None, protocol_: Protocol
+) -> Noncoding | None:
+    """The --include-noncoding and --noncoding-biotypes given, as the UTR reference takes them.
+
+    Raises:
+        SettingsError: If --noncoding-biotypes is given without --include-noncoding.
+    """
+    from utrcalling.core import utr_reference
+
+    if not include_noncoding:
+        if noncoding_biotypes is not None:
+            raise SettingsError(
+                "--noncoding-biotypes needs --include-noncoding: no non-coding gene is added."
+            )
+        return None
+    if noncoding_biotypes is None:
+        return utr_reference.Noncoding(utr_end=protocol_.utr_end)
+    return utr_reference.Noncoding(utr_end=protocol_.utr_end, biotypes=tuple(noncoding_biotypes))
+
+
 class SettingsError(ValueError):
     """A command line whose settings a step refuses: `main` reports it without a traceback."""
 
@@ -260,6 +282,33 @@ ExtensionGap = Annotated[
             "Where the UTR extensions stop: at the first stretch of more than this many nt "
             "without read ends, from the annotated end outwards, over all the input files. "
             "Default 20. none: count every read end within --extend-utrs."
+        ),
+    ),
+]
+
+IncludeNoncoding = Annotated[
+    bool,
+    Parameter(
+        group=INPUTS,
+        negative="",
+        show_default=False,
+        help=(
+            "Count the ends of non-coding genes too, which have no UTRs: the first exon of "
+            "each non-coding transcript for 5' protocols, its last for 3' protocols, as if it "
+            "were a UTR (var `noncoding`). Of the biotypes of --noncoding-biotypes; exons that "
+            "overlap a coding gene's are left out. Off by default."
+        ),
+    ),
+]
+NoncodingBiotypes = Annotated[
+    list[str] | None,
+    Parameter(
+        group=INPUTS,
+        consume_multiple=True,
+        show_default=False,
+        help=(
+            "The transcript biotypes of --include-noncoding, as the GTF names them "
+            "(transcript_biotype or transcript_type). Default: lncRNA."
         ),
     ),
 ]

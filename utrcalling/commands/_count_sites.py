@@ -79,7 +79,7 @@ def count_sites(
     from utrcalling.core.peak_calling.settings import OPTIMIZE
 
     logger = module_logger()
-    # How the UTR reference was made: --extend-utrs.
+    # How the UTR reference was made: --extend-utrs, --include-noncoding.
     reference_settings = utr_reference_regions.attrs.get("utr_reference", {})
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).

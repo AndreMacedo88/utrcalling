@@ -17,7 +17,7 @@ UTR peaks as var.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anndata
 import joblib
@@ -48,15 +48,18 @@ def prepare_utr_reference_regions(
     feature: str,
     store: bool = False,
     extension: utr_extension.Extension | None = None,
+    noncoding: utr_reference.Noncoding | None = None,
 ) -> pd.DataFrame:
     """Parse a GTF file and build a non-overlapping UTR reference.
 
     Reads the UTR features of the GTF, sorts them by chromosome and start
     position, merges the overlapping ones of each strand (see
     utr_reference.merge_regions), and returns a cleaned DataFrame indexed by
-    UTR name. With an extension, each region whose distal end is a
-    transcript's end reaches past it (see utr_extension), and
-    ``attrs["utr_reference"]`` records how.
+    UTR name. With *noncoding*, the end exons of non-coding transcripts join
+    the UTR features (see utr_reference.noncoding_ends), and the column
+    ``noncoding`` tells their regions. With an extension, each region whose
+    distal end is a transcript's end reaches past it (see utr_extension).
+    ``attrs["utr_reference"]`` records the settings of both.
 
     Args:
         gtf: Path to a GTF annotation file (gzipped or plain).
@@ -64,12 +67,21 @@ def prepare_utr_reference_regions(
         store: If True, save intermediate BED and Parquet files to ./intermediate/.
         extension: How far the regions reach past their annotated ends; None
             for the annotated regions.
+        noncoding: Which non-coding transcripts add their end exons; None for
+            the UTR features only.
 
     Returns:
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
     """
+    utr = utr_reference.read_gtf(gtf, feature)
+    exons = None
+    if extension is not None or noncoding is not None:
+        exons = utr_reference.read_exons(gtf, transcripts=noncoding is not None)
+    if noncoding is not None:
+        ends = utr_reference.noncoding_ends(exons, utr, noncoding)
+        utr = pd.concat([utr, ends], ignore_index=True)
     # The UTRs of the GTF file, by chromosome and start, as merging needs them.
-    utr = utr_reference.read_gtf(gtf, feature).sort_values(by=["seqname", "start"])
+    utr = utr.sort_values(by=["seqname", "start"])
     annotations = ["gene_id", "score", "strand", "transcript_id", "gene_name"]
     ann_cols, _ = utr_reference.prepare_annotations_index(annotations)
     utr_regions = utr[ann_cols]
@@ -79,10 +91,19 @@ def prepare_utr_reference_regions(
     utr_reduced = utr_reference.generate_utr_name(utr_reduced)
     utr_reduced = utr_reference.correct_column_names(utr_reduced)
     utr_reduced.chrom = utr_reduced.chrom.astype(str)
+    settings: dict[str, Any] = {}
+    if noncoding is not None:
+        noncoding_genes = set(ends["gene_id"])
+        utr_reduced["noncoding"] = [
+            all(gene in noncoding_genes for gene in str(name).split(","))
+            for name in utr_reduced["name"]
+        ]
+        settings |= noncoding.settings()
     if extension is not None:
-        exons = utr_reference.read_exons(gtf)
         utr_reduced = utr_extension.extend_regions(utr_reduced, utr, exons, extension)
-        utr_reduced.attrs["utr_reference"] = extension.settings()
+        settings = extension.settings() | settings
+    if settings:
+        utr_reduced.attrs["utr_reference"] = settings
 
     if store:
         storage.store_utr_reference(utr_regions, utr_reduced)

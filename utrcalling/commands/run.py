@@ -21,12 +21,14 @@ from utrcalling.commands.options import (
     ExtensionGap,
     Feature,
     Genome,
+    IncludeNoncoding,
     KdeBandwidth,
     KdeKernels,
     KnownSites,
     LabelBatches,
     LogLevel,
     NoLogFile,
+    NoncodingBiotypes,
     Out,
     PeakCaller,
     ProtocolPlatform,
@@ -39,6 +41,7 @@ from utrcalling.commands.options import (
     UmiErrorCorrection,
     UmiLength,
     create_protocol,
+    noncoding_ends,
     umi_settings,
     utr_extension,
 )
@@ -52,6 +55,8 @@ def run(
     feature: Feature = "three_prime_utr",
     extend_utrs: ExtendUtrs = 0,
     extension_gap: ExtensionGap = None,
+    include_noncoding: IncludeNoncoding = False,
+    noncoding_biotypes: NoncodingBiotypes = None,
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
@@ -136,6 +141,7 @@ def run(
         feature,
         store=store_intermediate,
         extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
+        noncoding=noncoding_ends(include_noncoding, noncoding_biotypes, protocol_),
     )
 
     # Map to the reference UTR the reads that properly aligned to genome
