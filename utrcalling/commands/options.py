@@ -25,6 +25,7 @@ from utrcalling.core.peak_calling.settings import (
 
 if TYPE_CHECKING:
     from utrcalling.core.protocol import Protocol
+    from utrcalling.core.utr_extension import Extension as UtrExtension
 
 # Help panels of the pipeline commands, in this order.
 INPUTS = Group("Inputs", sort_key=0)
@@ -122,6 +123,58 @@ def umi_settings(
     return given
 
 
+def nt_or_zero(type_: object, tokens: Sequence[Token]) -> int:
+    """Read a number of nt, 0 or more."""
+    text = tokens[0].value
+    if not text.isdigit():
+        raise ValueError(f"expected a number of nt (0 or more), got {text!r}")
+    return int(text)
+
+
+def extension_gap(type_: object, tokens: Sequence[Token]) -> int | str:
+    """Read a gap of 1 nt or more, or none."""
+    text = tokens[0].value.lower()
+    if text == "none":
+        return text
+    if not text.isdigit() or int(text) < 1:
+        raise ValueError(f"expected a number of nt (1 or more) or none, got {tokens[0].value!r}")
+    return int(text)
+
+
+def utr_extension(
+    extend_utrs: int,
+    extension_gap: int | str | None,
+    protocol_: Protocol,
+    alignments: Sequence[str],
+) -> UtrExtension | None:
+    """The --extend-utrs and --extension-gap given, as the UTR reference takes them.
+
+    None for 0: the annotated UTRs. The chromosome lengths come from the first
+    BAM file's header.
+
+    Raises:
+        SettingsError: If --extension-gap is given without --extend-utrs.
+    """
+    from utrcalling.core import utr_extension as extension
+
+    if extend_utrs == 0:
+        if extension_gap is not None:
+            raise SettingsError("--extension-gap needs --extend-utrs: no UTR is extended.")
+        return None
+    if extension_gap is None:
+        gap: int | None = extension.DEFAULT_GAP
+    else:
+        gap = None if extension_gap == extension.NO_GAP else int(extension_gap)
+    return extension.Extension(
+        length=extend_utrs,
+        utr_end=protocol_.utr_end,
+        both_strands=protocol_.check_strand_matches("+", "+")
+        and protocol_.check_strand_matches("-", "+"),
+        chromosome_lengths=extension.chromosome_lengths(alignments[0]),
+        gap=gap,
+    )
+
+
 class SettingsError(ValueError):
     """A command line whose settings a step refuses: `main` reports it without a traceback."""
 
@@ -179,6 +232,35 @@ Feature = Annotated[
         name=("--feature", "-f"),
         group=INPUTS,
         help="GTF feature type of the UTRs to map: three_prime_utr or five_prime_utr.",
+    ),
+]
+
+ExtendUtrs = Annotated[
+    int,
+    Parameter(
+        group=INPUTS,
+        converter=nt_or_zero,
+        help=(
+            "Let each UTR reach up to N nt past its annotated end, to count the reads that end "
+            "there: past the 5' end for 5' protocols, past the 3' end for 3' protocols, where "
+            "that end is a transcript's end. An extension never enters the exons of other "
+            "genes or other UTRs, and stops where the read ends stop (--extension-gap). Its "
+            "sites are longer than the annotated UTR, and marked in the var column "
+            "`in_extension`. 0 (the default): the annotated UTRs only."
+        ),
+    ),
+]
+ExtensionGap = Annotated[
+    int | str | None,
+    Parameter(
+        group=INPUTS,
+        converter=extension_gap,
+        show_default=False,
+        help=(
+            "Where the UTR extensions stop: at the first stretch of more than this many nt "
+            "without read ends, from the annotated end outwards, over all the input files. "
+            "Default 20. none: count every read end within --extend-utrs."
+        ),
     ),
 ]
 

@@ -73,12 +73,14 @@ def count_sites(
     import numpy as np
 
     from utrcalling.commands import _optimize
-    from utrcalling.core import core, count_matrix, qc, storage
+    from utrcalling.core import core, count_matrix, qc, storage, utr_extension
     from utrcalling.core.module_log import module_logger
     from utrcalling.core.peak_calling.callers import get_caller
     from utrcalling.core.peak_calling.settings import OPTIMIZE
 
     logger = module_logger()
+    # How the UTR reference was made: --extend-utrs.
+    reference_settings = utr_reference_regions.attrs.get("utr_reference", {})
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
@@ -89,6 +91,18 @@ def count_sites(
         )
     else:
         read_mappings = frames[0]
+    merged = len(read_mappings)
+    # The UTRs' extensions (--extend-utrs) stop where the read ends of all the
+    # inputs stop continuing the UTRs' ends, unless they count every end.
+    gap = reference_settings.get("extension_gap")
+    if isinstance(gap, int):
+        read_mappings, utr_reference_regions = utr_extension.stop_at_ends(
+            read_mappings,
+            utr_reference_regions,
+            protocol_.utr_end,
+            gap,
+            clamp=protocol_.clamp_out_of_bounds,
+        )
 
     if summarization_level.lower() != "utr":
         logger.info(f"Collapsing UTR size information to {summarization_level}-level")
@@ -98,6 +112,11 @@ def count_sites(
             level=summarization_level,
         )
     counting = {"molecules_after_merge": len(read_mappings)}
+    if isinstance(gap, int):
+        counting = {
+            "molecules_after_merge": merged,
+            "molecules_after_extension_stop": len(read_mappings),
+        }
 
     logger.info("Filtering mapped reads")
     filtered_reads, utr_reference_subset = core.filter_mapped_reads(
@@ -116,6 +135,7 @@ def count_sites(
     }
     if all(model is not None for model in umi_error_models):  # the UMI error correction was on
         settings["umi_error_model"] = qc.umi_error_models(inputs, umi_error_models)
+    settings |= reference_settings
 
     def add_mapping_summary(adata: anndata.AnnData) -> None:
         """Count the molecules of the first matrix: raw sizes and peaks have the same."""

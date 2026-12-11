@@ -31,6 +31,7 @@ from utrcalling.core import (
     helpers,
     process_mapped_reads,
     storage,
+    utr_extension,
     utr_mapping,
     utr_reference,
 )
@@ -42,18 +43,27 @@ if TYPE_CHECKING:
     from utrcalling.core.peak_calling.callers import SizeTransform
 
 
-def prepare_utr_reference_regions(gtf: str, feature: str, store: bool = False) -> pd.DataFrame:
+def prepare_utr_reference_regions(
+    gtf: str,
+    feature: str,
+    store: bool = False,
+    extension: utr_extension.Extension | None = None,
+) -> pd.DataFrame:
     """Parse a GTF file and build a non-overlapping UTR reference.
 
     Reads the UTR features of the GTF, sorts them by chromosome and start
     position, merges the overlapping ones of each strand (see
     utr_reference.merge_regions), and returns a cleaned DataFrame indexed by
-    UTR name.
+    UTR name. With an extension, each region whose distal end is a
+    transcript's end reaches past it (see utr_extension), and
+    ``attrs["utr_reference"]`` records how.
 
     Args:
         gtf: Path to a GTF annotation file (gzipped or plain).
         feature: GTF feature type to extract (e.g., 'three_prime_utr').
         store: If True, save intermediate BED and Parquet files to ./intermediate/.
+        extension: How far the regions reach past their annotated ends; None
+            for the annotated regions.
 
     Returns:
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
@@ -69,6 +79,10 @@ def prepare_utr_reference_regions(gtf: str, feature: str, store: bool = False) -
     utr_reduced = utr_reference.generate_utr_name(utr_reduced)
     utr_reduced = utr_reference.correct_column_names(utr_reduced)
     utr_reduced.chrom = utr_reduced.chrom.astype(str)
+    if extension is not None:
+        exons = utr_reference.read_exons(gtf)
+        utr_reduced = utr_extension.extend_regions(utr_reduced, utr, exons, extension)
+        utr_reduced.attrs["utr_reference"] = extension.settings()
 
     if store:
         storage.store_utr_reference(utr_regions, utr_reduced)
@@ -352,6 +366,7 @@ def build_count_matrix(
     peaks_obs = result.peaks_obs
 
     peaks_var = count_matrix.add_to_peaks_var(peaks_var, utr_reference_subset)
+    peaks_var = utr_extension.mark_sites(peaks_var)
     peaks_var.index = anndata_processing.site_names(peaks_var)
 
     if store:

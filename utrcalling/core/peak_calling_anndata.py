@@ -22,7 +22,7 @@ import regex
 import scipy.sparse
 from tqdm import tqdm
 
-from utrcalling.core import anndata_processing, helpers, module_log, provenance
+from utrcalling.core import anndata_processing, helpers, module_log, provenance, utr_extension
 from utrcalling.core import genome as genome_
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
 from utrcalling.core.peak_calling.bandwidth_rules import utr_bandwidth
@@ -533,6 +533,7 @@ def peak_call_anndata_parallel(
     var_list = [item[2] for item in flat]
 
     var_df = pd.concat(var_list, axis=0).drop("pA", axis=1, errors="ignore")
+    var_df = utr_extension.mark_sites(var_df)  # each peak's own, not its UTR's first size's
     var_df.index = anndata_processing.site_names(var_df)
     # Stay sparse end-to-end when input was sparse — np.hstack on dense per-UTR
     # results was the OOM trigger at 100% (intermediate dense matrix ~ n_obs *
@@ -616,6 +617,7 @@ def peak_call_anndata(
         var_list.append(var)
 
     var_df = pd.concat(var_list, axis=0).drop("pA", axis=1, errors="ignore")
+    var_df = utr_extension.mark_sites(var_df)  # each peak's own, not its UTR's first size's
     var_df.index = anndata_processing.site_names(var_df)
     new_adata = ad.AnnData(X=np.hstack(mtx_list), obs=new_obs, var=var_df)
 
@@ -943,10 +945,13 @@ def peak_table(
 
     per_utr = dict(item for result in batch_results for item in result)
     annotations = [c for c in ("gene_name", "utr_name") if c in adata.var]
+    # The UTRs' coordinates too if they were extended, to tell the sites in the
+    # extensions and name them as the matrices do.
+    extended = ["start", "end", "extension"] if "extension" in adata.var else []
     tables = []
     for orig_idx, _utr_name, _X_sub, var_sub in per_utr_inputs:
         stats = per_utr[orig_idx]
-        for column in annotations:
+        for column in annotations + extended:
             stats[column] = var_sub[column].iloc[0]
         stats["utr_share"] = stats["molecules"] / stats["molecules"].sum()
         stats["utr_sites"] = len(stats)
@@ -954,10 +959,13 @@ def peak_table(
     columns = [*annotations, "utr_size", "molecules", "utr_share", "utr_sites", "bandwidth"]
     columns += ["size_mean", "size_sd", "size_min", "size_max"]
     columns += ["stability"] if bootstrap else []
+    columns += ["in_extension"] if extended else []
     if not tables:
         return pd.DataFrame(columns=columns, index=pd.Index([], name="site"))
-    table = pd.concat(tables, ignore_index=True)[columns]
-    table.index = pd.Index(anndata_processing.site_names(table), name="site")
+    table = utr_extension.mark_sites(pd.concat(tables, ignore_index=True))
+    names = anndata_processing.site_names(table)
+    table = table[columns]
+    table.index = pd.Index(names, name="site")
     return table
 
 

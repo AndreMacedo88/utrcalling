@@ -17,6 +17,8 @@ from utrcalling.commands.options import (
     CandidateBandwidths,
     Cores,
     DedupStrategy,
+    ExtendUtrs,
+    ExtensionGap,
     Feature,
     Genome,
     KdeBandwidth,
@@ -38,6 +40,7 @@ from utrcalling.commands.options import (
     UmiLength,
     create_protocol,
     umi_settings,
+    utr_extension,
 )
 
 
@@ -47,6 +50,8 @@ def run(
     alignments: Alignments,
     annotations_file: AnnotationsFile,
     feature: Feature = "three_prime_utr",
+    extend_utrs: ExtendUtrs = 0,
+    extension_gap: ExtensionGap = None,
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
@@ -127,7 +132,10 @@ def run(
     # Get UTR reference data from the organisms GTF annotation file
     logger.info("Preparing utr reference regions")
     utr_reference_regions = core.prepare_utr_reference_regions(
-        utr_annotation, feature, store=store_intermediate
+        utr_annotation,
+        feature,
+        store=store_intermediate,
+        extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
     )
 
     # Map to the reference UTR the reads that properly aligned to genome

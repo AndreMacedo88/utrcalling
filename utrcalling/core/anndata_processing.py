@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import scipy.sparse
 
+from utrcalling.core import utr_extension
+
 
 def site_names(
     var: pd.DataFrame, utr_name_column: str = "utr_name", gene_name_column: str = "gene_name"
@@ -16,9 +18,11 @@ def site_names(
     *gene* is the gene name; genes without one (missing or ``"None"``) use the
     first part of their UTR name, the Ensembl ID. *n* numbers the sites of each
     gene from 1, by UTR name and then size, so ``1`` is the shortest site of the
-    gene's first UTR. *size* is the UTR size (for peaks, the peak position).
-    The names are unique: *n* is unique within each gene, and a name splits
-    back into gene, *n* and size in only one way.
+    gene's first UTR. If the UTRs were extended (*var* has ``extension``), the
+    sites in the extensions are numbered after all the others of their gene,
+    so that the annotated sites keep their numbers. *size* is the UTR size (for
+    peaks, the peak position). The names are unique: *n* is unique within each
+    gene, and a name splits back into gene, *n* and size in only one way.
 
     Args:
         var: Site annotations with *utr_name_column*, ``utr_size`` and, if
@@ -39,9 +43,12 @@ def site_names(
     genes = genes.astype(str).where(~missing, ensembl_ids)
     sizes = var["utr_size"].astype(int).reset_index(drop=True)
 
-    in_order = pd.DataFrame({"gene": genes, "utr": utr_names, "size": sizes}).sort_values(
-        ["gene", "utr", "size"], kind="stable"
-    )
+    in_order = pd.DataFrame({"gene": genes, "utr": utr_names, "size": sizes})
+    order = ["gene", "utr", "size"]
+    if "extension" in var.columns:
+        in_order["extended"] = utr_extension.in_extension(var)
+        order = ["gene", "extended", "utr", "size"]
+    in_order = in_order.sort_values(order, kind="stable")
     number = (in_order.groupby("gene", sort=False).cumcount() + 1).sort_index()
     names = genes + "_" + number.astype(str) + "-" + sizes.astype(str)
     return pd.Index(names.to_numpy(), dtype=object)
@@ -266,8 +273,9 @@ def concatenate_adata(
     adata_concat = anndata.concat(prepared, join="outer")
     del prepared
 
-    # Reconstruct var metadata from originals
-    all_var = pd.concat(var_dfs, axis=0).drop("utr_size", axis=1).drop_duplicates()
+    # Reconstruct var metadata from originals: the columns of each UTR, not of its sites
+    per_site = [column for column in ("utr_size", "in_extension") if column in var_dfs[0]]
+    all_var = pd.concat(var_dfs, axis=0).drop(per_site, axis=1).drop_duplicates()
     del var_dfs
 
     # Parse canonical var_names back into (utr_name, utr_size)
@@ -280,6 +288,7 @@ def concatenate_adata(
     )
 
     var_new = pd.merge(concat_cols_frame, all_var, on="utr_name", how="left")
+    var_new = utr_extension.mark_sites(var_new)
     var_new.index = site_names(var_new)
 
     adata_concat.var = var_new

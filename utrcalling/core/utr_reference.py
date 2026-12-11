@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import heapq
 import io
+import re
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,8 @@ GTF_COLUMNS = ["seqname", "source", "feature", "start", "end", "score", "strand"
 UTR_ATTRIBUTES = ("gene_id", "transcript_id", "gene_name")
 # The columns of a merged region, as BED files name them (see merge_regions).
 BED_COLUMNS = ["chrom", "start", "end", "name", "score", "strand", "thickStart", "thickEnd"]
+# An exon's gene, as read_exons reads it: the value of gene_id, quoted or not.
+_GENE_ID = re.compile(r'(?:^|;)\s*gene_id "?([^";]*)"?')
 
 
 def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
@@ -70,6 +73,40 @@ def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
         table[name] = values
     logger.info("Finished reading the GTF file")
     return table
+
+
+def read_exons(gtf_file: str) -> pd.DataFrame:
+    """The exons of a GTF file, with only what UTR extensions need: much lighter than read_gtf.
+
+    Args:
+        gtf_file: Path to a GTF annotation file (plain or gzipped).
+
+    Returns:
+        A row per exon, with ``seqname``, ``start`` and ``end`` (1-based,
+        inclusive), ``strand`` and ``gene_id`` ("" for exons without one).
+    """
+    opener = gzip.open if str(gtf_file).endswith(".gz") else open
+    columns: dict[str, list[str]] = {name: [] for name in ("seqname", "start", "end", "strand")}
+    attributes = {"gene_id": _GENE_ID}
+    columns |= {name: [] for name in attributes}
+    with opener(gtf_file, "rt") as gtf:
+        for line in gtf:
+            if "\texon\t" not in line or line.startswith("#"):
+                continue
+            fields = line.split("\t", 8)
+            if fields[2] != "exon":
+                continue
+            for name, field in zip(
+                ("seqname", "start", "end", "strand"), (0, 3, 4, 6), strict=True
+            ):
+                columns[name].append(fields[field])
+            for name, pattern in attributes.items():
+                value = pattern.search(fields[8])
+                columns[name].append(value.group(1) if value else "")
+    exons = pd.DataFrame(columns)
+    exons["start"] = exons["start"].astype(np.int64)
+    exons["end"] = exons["end"].astype(np.int64)
+    return exons
 
 
 def _expand_attributes(attribute_strings: pd.Series) -> dict[str, list[str]]:

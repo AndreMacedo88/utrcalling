@@ -14,6 +14,8 @@ from utrcalling.commands.options import (
     AnnotationsFile,
     Cores,
     DedupStrategy,
+    ExtendUtrs,
+    ExtensionGap,
     Feature,
     LabelBatches,
     LogLevel,
@@ -25,6 +27,7 @@ from utrcalling.commands.options import (
     UmiLength,
     create_protocol,
     umi_settings,
+    utr_extension,
 )
 
 
@@ -34,6 +37,8 @@ def map_reads(
     alignments: Alignments,
     annotations_file: AnnotationsFile,
     feature: Feature = "three_prime_utr",
+    extend_utrs: ExtendUtrs = 0,
+    extension_gap: ExtensionGap = None,
     protocol_platform: ProtocolPlatform = "10x",
     protocol_version: ProtocolVersion = 3,
     strandedness: Strandedness = None,
@@ -83,7 +88,12 @@ def map_reads(
 
     # Get UTR reference data from the organisms GTF annotation file
     logger.info("Preparing utr reference regions")
-    utr_reference_regions = core.prepare_utr_reference_regions(utr_annotation, feature, store=True)
+    utr_reference_regions = core.prepare_utr_reference_regions(
+        utr_annotation,
+        feature,
+        store=True,
+        extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
+    )
 
     # Map to the reference UTR the reads that properly aligned to genome
     logger.info("Mapping aligned reads to UTR reference")

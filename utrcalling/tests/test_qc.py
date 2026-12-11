@@ -63,9 +63,11 @@ class TestMappingSummary(unittest.TestCase):
                 "molecules_counted": 9,
             },
         )
+        # Only the steps that were done: no UTR extensions stopped here.
+        done = [step for step in qc.COUNTING_STEPS if step != "molecules_after_extension_stop"]
         self.assertListEqual(list(summary.index), ["a.bam", "b.bam", "total"])
         self.assertEqual(summary.index.name, "input")
-        self.assertListEqual(list(summary.columns), [*MAPPING_STEPS, *qc.COUNTING_STEPS])
+        self.assertListEqual(list(summary.columns), [*MAPPING_STEPS, *done])
         self.assertTrue((summary.dtypes == "Int64").all())
         total = summary.loc["total"]
         self.assertEqual(total["alignments"], 18)
@@ -73,7 +75,23 @@ class TestMappingSummary(unittest.TestCase):
         self.assertEqual(total["molecules"], 12)
         self.assertEqual(total["molecules_counted"], 9)
         # The counting steps are done on all inputs together.
-        self.assertTrue(summary.loc["a.bam", list(qc.COUNTING_STEPS)].isna().all())
+        self.assertTrue(summary.loc["a.bam", done].isna().all())
+
+    def test_the_extension_stop_comes_after_the_merge(self):
+        summary = qc.mapping_summary(
+            ["a.bam"],
+            [_steps(alignments=10, reads=6, molecules=5)],
+            {
+                "molecules_counted": 4,
+                "molecules_after_extension_stop": 4,
+                "molecules_after_merge": 5,
+            },
+        )
+        self.assertListEqual(
+            list(summary.columns[-3:]),
+            ["molecules_after_merge", "molecules_after_extension_stop", "molecules_counted"],
+        )
+        self.assertEqual(summary.loc["total", "molecules_after_extension_stop"], 4)
 
     def test_stored_mappings_without_their_mapping_steps(self):
         summary = qc.mapping_summary(

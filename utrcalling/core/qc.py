@@ -33,11 +33,13 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
 # The molecules left after each step that follows the mapping, over all inputs:
-# merging the samples (and, at gene level, the UTRs of each gene), removing
-# UTR sizes below 2 (3' protocols), keeping the cells of the annotation file,
-# and the molecules in the count matrix.
+# merging the samples (and, at gene level, the UTRs of each gene), stopping
+# the UTR extensions where the read ends stop (only with --extend-utrs and an
+# extension gap), removing UTR sizes below 2 (3' protocols), keeping the cells
+# of the annotation file, and the molecules in the count matrix.
 COUNTING_STEPS = (
     "molecules_after_merge",
+    "molecules_after_extension_stop",
     "molecules_after_size_filter",
     "molecules_in_cell_list",
     "molecules_counted",
