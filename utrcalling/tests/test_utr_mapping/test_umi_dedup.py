@@ -62,7 +62,7 @@ class _ReadNameMapping(unittest.TestCase):
     def _map(self, alignments, protocol_):
         """Map *alignments*: (observation ids, UTR sizes, mapping stats)."""
         self._write(alignments)
-        _, observations, sizes, stats, _ = utr_mapping._process_interval_batch(
+        _, observations, sizes, stats, _, _ = utr_mapping._process_interval_batch(
             self.bam, list(UTR.items()), protocol_, protocol_.read_in_pair, batch_idx=None
         )
         return observations, sizes, stats
@@ -258,7 +258,7 @@ class TestUmiErrorCorrection(_ReadNameMapping):
     def test_the_read_loop_counts_reads_per_umi(self):
         self._write(self.reads)
         protocol_ = self._protocol("bulk_5prime", umi_length=8, umi_error_correction=True)
-        _, observations, sizes, stats, umi_reads = utr_mapping._process_interval_batch(
+        _, observations, sizes, stats, umi_reads, _ = utr_mapping._process_interval_batch(
             self.bam, list(UTR.items()), protocol_, "first", batch_idx=None
         )
         self.assertListEqual(sizes, [400, 400, 400, 300, 300])  # before the correction

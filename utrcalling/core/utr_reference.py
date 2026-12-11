@@ -151,9 +151,9 @@ class Noncoding:
         if len(self.biotypes) == 0:
             raise ValueError("Non-coding transcripts: give at least one biotype")
 
-    def settings(self) -> dict[str, list[str]]:
-        """The settings that the provenance records."""
-        return {"noncoding_biotypes": list(self.biotypes)}
+    def settings(self) -> dict[str, list[str] | str]:
+        """The settings that the reference carries to `count`, and the provenance records."""
+        return {"noncoding_biotypes": list(self.biotypes), "utr_end": self.utr_end}
 
 
 def noncoding_ends(exons: pd.DataFrame, utrs: pd.DataFrame, noncoding: Noncoding) -> pd.DataFrame:

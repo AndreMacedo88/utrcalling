@@ -31,6 +31,7 @@ from utrcalling.core.helpers import (
 # general tools
 from utrcalling.core.module_log import module_logger
 from utrcalling.core.protocol import Protocol
+from utrcalling.core.utr_extension import ANNOTATED_SIZE
 
 if TYPE_CHECKING:
     from pysam.libcalignedsegment import TagValue
@@ -109,15 +110,37 @@ class _IntervalData:
 
     Stores the same fields that protocols use for UTR size calculations:
     chrom, start, end, strand, plus directional start/end (start_d, end_d).
+    For a UTR extended past its annotated end (``--extend-utrs``),
+    ``annotated_size`` is the longest size inside the annotated UTR, and
+    ``extended`` whether it reaches past it.
     """
 
-    __slots__ = ("chrom", "end", "end_d", "start", "start_d", "strand")
+    __slots__ = (
+        "annotated_size",
+        "chrom",
+        "end",
+        "end_d",
+        "extended",
+        "start",
+        "start_d",
+        "strand",
+    )
 
-    def __init__(self, chrom: str, start: int, end: int, strand: str) -> None:
+    def __init__(
+        self,
+        chrom: str,
+        start: int,
+        end: int,
+        strand: str,
+        annotated_size: int | None = None,
+        extended: bool = False,
+    ) -> None:
         self.chrom = str(chrom)
         self.start = start
         self.end = end
         self.strand = strand
+        self.annotated_size = annotated_size
+        self.extended = extended
         # Directional start/end convention:
         # '+' strand: start_d = start, end_d = end
         # '-' strand: start_d = end - 1, end_d = start - 1
@@ -186,7 +209,7 @@ def _process_interval_batch(
     read: str,
     batch_idx: str | None,
     show_progress: bool = False,
-) -> tuple[list[str], list[str], list[int], dict[str, int], _UmiReads | None]:
+) -> tuple[list[str], list[str], list[int], dict[str, int], _UmiReads | None, list[int] | None]:
     """Process a batch of UTR intervals from a BAM file.
 
     Each call opens its own pysam file handle so the function is safe for
@@ -202,10 +225,16 @@ def _process_interval_batch(
 
     Returns:
         A tuple of (utr_names, observation_ids, utr_sizes, mapping_stats,
-        umi_reads), where mapping_stats counts the alignments at each of
-        MAPPING_STEPS. With the protocol's UMI error correction, the rows are the
-        distinct UMIs of each 5' end, whose reads umi_reads holds (None without
-        it), and their molecules are counted before the correction.
+        umi_reads, annotated_sizes), where mapping_stats counts the alignments
+        at each of MAPPING_STEPS. With the protocol's UMI error correction, the
+        rows are the distinct UMIs of each 5' end, whose reads umi_reads holds
+        (None without it), and their molecules are counted before the
+        correction. For protocols that keep one molecule per UMI and UTR
+        (keep_first, keep_max) on UTRs with an annotated size (see
+        _IntervalData), annotated_sizes holds each molecule's size from its
+        reads inside the annotated UTR alone, by the same rule (-1 if it has
+        none there): what the molecule would be without the extension. None
+        otherwise.
     """
     # Bitmask flag filtering — varies by read-in-pair mode
     any_read = read == "any"
@@ -233,6 +262,15 @@ def _process_interval_batch(
     clamp_bounds = protocol.clamp_out_of_bounds
     dedup_fragments = dedup_strat == "fragment"
     umi_reads = _UmiReads() if protocol.umi_error_correction else None
+    # One molecule per UMI and UTR, whose size may come from a read in a UTR's
+    # extension (--extend-utrs): also keep what its reads inside the annotated
+    # UTR give, for where the extension stops (utr_extension.stop_at_ends).
+    track = (
+        has_umi
+        and dedup_strat in ("keep_first", "keep_max")
+        and any(interval.annotated_size is not None for _, interval in interval_batch)
+    )
+    all_annotated_sizes: list[int] | None = [] if track else None
 
     all_utr_names: list[str] = []
     all_observation_ids: list[str] = []
@@ -253,6 +291,8 @@ def _process_interval_batch(
             iv_strand = interval.strand
             iv_start_d = interval.start_d
             iv_end_d = interval.end_d
+            # The longest size inside the annotated UTR, if the UTR reaches past it.
+            annotated_size = interval.annotated_size if interval.extended else None
 
             read_barcodes: list[str] = []
             read_umis: list[str] = []
@@ -379,10 +419,13 @@ def _process_interval_batch(
                         read_info=[read_barcodes, utr_sizes_from_reads],
                     )
                 elif has_umi and read_umis:
+                    # With the UMIs too when tracking, to find each molecule's reads.
+                    read_info: list[list[Any]] = [read_barcodes, utr_sizes_from_reads]
+                    if track:
+                        read_info.append(read_umis)
                     if dedup_strat == "keep_max":
                         mapped_read_information = deduplicate_reads_keep_max(
-                            read_umis=read_umis,
-                            read_info=[read_barcodes, utr_sizes_from_reads],
+                            read_umis=read_umis, read_info=read_info
                         )
                     elif dedup_strat == "position":
                         if umi_reads is not None:  # kept apart until the correction
@@ -396,8 +439,18 @@ def _process_interval_batch(
                             )
                     else:
                         mapped_read_information = deduplicate_reads(
-                            read_umis=read_umis,
-                            read_info=[read_barcodes, utr_sizes_from_reads],
+                            read_umis=read_umis, read_info=read_info
+                        )
+                    if all_annotated_sizes is not None:
+                        all_annotated_sizes.extend(
+                            _annotated_sizes(
+                                mapped_read_information,
+                                read_umis,
+                                read_barcodes,
+                                utr_sizes_from_reads,
+                                annotated_size,
+                                dedup_strat,
+                            )
                         )
                 else:
                     mapped_read_information = [read_barcodes, utr_sizes_from_reads]
@@ -410,7 +463,50 @@ def _process_interval_batch(
                 all_observation_ids.extend(mapped_read_information[0])
                 all_utr_sizes.extend(mapped_read_information[1])
 
-    return all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats, umi_reads
+    return (
+        all_utr_names,
+        all_observation_ids,
+        all_utr_sizes,
+        mapping_stats,
+        umi_reads,
+        all_annotated_sizes,
+    )
+
+
+def _annotated_sizes(
+    molecules: list[list[Any]],
+    read_umis: list[str],
+    read_barcodes: list[str],
+    read_sizes: list[int],
+    annotated_size: int | None,
+    dedup_strategy: str,
+) -> list[int]:
+    """Each molecule's size from its reads inside the annotated UTR alone (-1 if none).
+
+    Args:
+        molecules: The molecules of one UTR, as the deduplication keeps them:
+            barcodes, sizes and UMIs.
+        read_umis, read_barcodes, read_sizes: The UTR's reads.
+        annotated_size: The longest size inside the annotated UTR; None if the
+            UTR does not reach past it, so that every read is inside.
+        dedup_strategy: keep_first or keep_max, as for *molecules*.
+    """
+    if annotated_size is None:
+        return list(molecules[1])
+    inside = [index for index, size in enumerate(read_sizes) if size <= annotated_size]
+    umis = [read_umis[index] for index in inside]
+    reads: list[list[Any]] = [
+        [read_barcodes[index] for index in inside],
+        [read_sizes[index] for index in inside],
+        umis,
+    ]
+    deduplicate = deduplicate_reads_keep_max if dedup_strategy == "keep_max" else deduplicate_reads
+    kept = deduplicate(read_umis=umis, read_info=reads) if inside else [[], [], []]
+    size_of = dict(zip(zip(kept[0], kept[2], strict=True), kept[1], strict=True))
+    return [
+        size_of.get((barcode, umi), -1)
+        for barcode, umi in zip(molecules[0], molecules[2], strict=True)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -433,8 +529,19 @@ def generate_utr_intervals(utr_regions: pd.DataFrame) -> dict[str, _IntervalData
 
     logger.info("Generating genomic interval for UTR number")
     utrs = utr_regions.itertuples()
+    extended = "extension" in utr_regions.columns  # --extend-utrs
     for utr in tqdm(utrs, total=len(utr_regions), colour="#ffb700", ascii=" ■", desc="UTR: "):
-        intervals[utr.Index] = _IntervalData(utr.chrom, utr.start - 1, utr.end, utr.strand)
+        if extended:
+            intervals[utr.Index] = _IntervalData(
+                utr.chrom,
+                utr.start - 1,
+                utr.end,
+                utr.strand,
+                annotated_size=utr.end - utr.start + 1 - utr.extension,
+                extended=utr.extension > 0,
+            )
+        else:
+            intervals[utr.Index] = _IntervalData(utr.chrom, utr.start - 1, utr.end, utr.strand)
     return intervals
 
 
@@ -507,19 +614,28 @@ def map_reads_to_utr(
         all_utr_sizes: list[int] = []
         mapping_stats = dict.fromkeys(MAPPING_STEPS, 0)
         umi_reads = []
-        for utr_names, obs_ids, utr_sizes, stats, batch_umi_reads in results:
+        all_annotated_sizes: list[int] | None = None
+        for utr_names, obs_ids, utr_sizes, stats, batch_umi_reads, annotated in results:
             all_utr_names.extend(utr_names)
             all_observation_ids.extend(obs_ids)
             all_utr_sizes.extend(utr_sizes)
             for step, count in stats.items():
                 mapping_stats[step] += count
             umi_reads.append(batch_umi_reads)
+            if annotated is not None:
+                all_annotated_sizes = all_annotated_sizes or []
+                all_annotated_sizes.extend(annotated)
     else:
         # Sequential path — single batch with progress bar
-        all_utr_names, all_observation_ids, all_utr_sizes, mapping_stats, batch_umi_reads = (
-            _process_interval_batch(
-                bam, interval_items, protocol, read, batch_idx, show_progress=True
-            )
+        (
+            all_utr_names,
+            all_observation_ids,
+            all_utr_sizes,
+            mapping_stats,
+            batch_umi_reads,
+            all_annotated_sizes,
+        ) = _process_interval_batch(
+            bam, interval_items, protocol, read, batch_idx, show_progress=True
         )
         umi_reads = [batch_umi_reads]
 
@@ -541,6 +657,8 @@ def map_reads_to_utr(
         }
     )
     utr_mappings = ensure_mapped_reads_dtypes(utr_mappings)
+    if all_annotated_sizes is not None:  # for where the UTR extensions stop
+        utr_mappings[ANNOTATED_SIZE] = np.array(all_annotated_sizes, dtype=np.int32)
     utr_mappings.attrs["mapping_summary"] = mapping_stats
     utr_mappings.attrs["mapping_settings"] = mapping_settings(protocol)
     if umi_error_model is not None:

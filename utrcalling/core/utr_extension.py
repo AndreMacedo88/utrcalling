@@ -17,7 +17,11 @@ An extension stops before:
   merge and the annotated ones keep their coordinates;
 - the chromosome's ends.
 
-The exons of the region's own genes do not stop it: a non-coding isoform that
+For 3' protocols it stops one more nt before them, because the read loop
+counts a read that ends one nt past a 3' end. Two extensions that grow
+towards each other on opposite strands, for protocols that count both, share
+the room between them, half each, so that no read counts in both. The exons
+of the region's own genes do not stop it: a non-coding isoform that
 starts further upstream (5') or ends further downstream (3') shows that the
 gene is transcribed there.
 
@@ -46,6 +50,12 @@ UTR_ENDS = ("three_prime", "five_prime")
 DEFAULT_GAP = 20
 # The extension gap that counts every read end within the extension.
 NO_GAP = "none"
+# The column of read mappings with each molecule's size from its reads inside
+# the annotated UTR alone (-1 if none), for protocols that keep one molecule per
+# UMI and UTR (keep_first, keep_max; see utr_mapping._process_interval_batch):
+# what a molecule falls back on when the size from all its reads lies past
+# where its UTR's extension stops.
+ANNOTATED_SIZE = "utr_size_annotated"
 
 
 @dataclass(frozen=True)
@@ -85,6 +95,7 @@ class Extension:
         return {
             "extend_utrs": self.length,
             "extension_gap": NO_GAP if self.gap is None else self.gap,
+            "utr_end": self.utr_end,
         }
 
 
@@ -128,6 +139,9 @@ def extend_regions(
     transcript_ends = _transcript_ends(utrs, extension.utr_end)
     blockers = _Blockers(regions, exons, extension.both_strands)
     genes = regions["name"].astype(str).str.split(",").to_list()
+    # The read loop counts a read that ends 1 nt past a 3' end (where 3' sizes
+    # equal the UTR's length): stop 1 nt earlier, so that it is not a blocker's.
+    margin = 1 if extension.utr_end == "three_prime" else 0
 
     added = np.zeros(len(regions), dtype=np.int64)
     for row in range(len(regions)):
@@ -139,8 +153,8 @@ def extend_regions(
             beyond = starts[row] - 1
             reach = max(beyond - extension.length + 1, 1)
             if beyond >= reach:
-                stop = group.below(beyond, reach, own)
-                added[row] = beyond - max(stop + 1, reach) + 1
+                stop = group.below(beyond, reach - margin, own)
+                added[row] = max(beyond - max(stop + 1 + margin, reach) + 1, 0)
         else:
             beyond = ends[row] + 1
             reach = beyond + extension.length - 1
@@ -148,8 +162,10 @@ def extend_regions(
             if length is not None:
                 reach = min(reach, length)
             if beyond <= reach:
-                stop = group.above(beyond, reach, own)
-                added[row] = min(stop - 1, reach) - beyond + 1
+                stop = group.above(beyond, reach + margin, own)
+                added[row] = max(min(stop - 1 - margin, reach) - beyond + 1, 0)
+    if extension.both_strands:
+        added = _share_facing_rooms(chroms, starts, ends, lower, added, margin)
     regions["start"] = np.where(lower, starts - added, starts)
     regions["end"] = np.where(lower, ends, ends + added)
     regions["extension"] = added
@@ -165,6 +181,50 @@ def extend_regions(
         extension.length,
     )
     return regions
+
+
+def _share_facing_rooms(
+    chroms: npt.NDArray[np.str_],
+    starts: npt.NDArray[np.int64],
+    ends: npt.NDArray[np.int64],
+    lower: npt.NDArray[np.bool_],
+    added: npt.NDArray[np.int64],
+    margin: int,
+) -> npt.NDArray[np.int64]:
+    """Share the room between extensions that grow towards each other, half each.
+
+    Only regions on opposite strands grow towards each other, such as the 3'
+    ends of convergent genes. Each extension stops before the next region, so a
+    region growing up can only meet the first region that starts past its end.
+
+    Args:
+        chroms, starts, ends: The regions' annotated coordinates.
+        lower: Whether each region grows towards lower coordinates.
+        added: How far each region would grow.
+        margin: The nt past a region's end that the read loop still counts.
+
+    Returns:
+        How far each grows, so that no position is counted by two of them.
+    """
+    added = added.copy()
+    for chrom in np.unique(chroms):
+        rows = np.flatnonzero(chroms == chrom)
+        by_start = rows[np.argsort(starts[rows], kind="stable")]
+        sorted_starts = starts[by_start]
+        for up in rows[~lower[rows] & (added[rows] > 0)]:
+            index = int(np.searchsorted(sorted_starts, ends[up], side="right"))
+            if index == len(by_start):
+                continue
+            down = by_start[index]
+            if not lower[down] or added[down] == 0:
+                continue
+            if ends[up] + added[up] + margin < starts[down] - added[down] - margin:
+                continue  # they do not meet
+            room = starts[down] - ends[up] - 1
+            half = room // 2
+            added[up] = min(added[up], max(half - margin, 0))
+            added[down] = min(added[down], max(room - half - margin, 0))
+    return added
 
 
 def _transcript_ends(utrs: pd.DataFrame, utr_end: str) -> set[tuple[str, str, int]]:
@@ -336,8 +396,11 @@ def stop_at_ends(
     molecules (pooled over all observations) that is at most *gap* nt past the
     one before; the first longer gap ends it. The molecules past it are left
     out, or, for protocols that clamp positions past a UTR's end
-    (Protocol.clamp_out_of_bounds), placed where it stops. The region shrinks
-    to it.
+    (Protocol.clamp_out_of_bounds), placed where it stops. A molecule that
+    also has reads inside the annotated UTR (the ``ANNOTATED_SIZE`` column,
+    for protocols that keep one molecule per UMI and UTR) takes the size
+    those reads give instead, as it would without the extension: extending a
+    UTR never loses a molecule. The region shrinks to where it stops.
 
     Args:
         read_mappings: The molecules (utr_name, observation_id, utr_size) of
@@ -350,15 +413,24 @@ def stop_at_ends(
             loop places those past a UTR's end, instead of leaving them out.
 
     Returns:
-        The molecules within the extensions where they stop, and the reference
-        with each region's ``extension`` (and coordinates) where it stops: 0
-        for regions without read ends past their annotated end.
+        The molecules within the extensions where they stop, without the
+        ``ANNOTATED_SIZE`` column, and the reference with each region's
+        ``extension`` (and coordinates) where it stops: 0 for regions without
+        read ends past their annotated end.
     """
     regions = regions.copy()
     annotated = regions["end"] - regions["start"] + 1 - regions["extension"]
     names = pd.Categorical(read_mappings["utr_name"])
     codes = names.codes
-    annotated_per_name = annotated.reindex(names.categories).to_numpy(np.int64)
+    annotated_or_nan = annotated.reindex(names.categories).to_numpy(np.float64)
+    missing = np.isnan(annotated_or_nan)
+    if missing[np.unique(codes)].any():
+        absent = names.categories[missing].intersection(names.categories[np.unique(codes)])
+        raise ValueError(
+            f"The read mappings hold UTRs that the reference lacks ({', '.join(absent[:5])}...): "
+            "give count the UTR reference that map-reads stored with them."
+        )
+    annotated_per_name = np.nan_to_num(annotated_or_nan).astype(np.int64)
     past = read_mappings["utr_size"].to_numpy(np.int64) - annotated_per_name[codes]
 
     # The distinct sizes past the annotated end, by UTR and size.
@@ -372,14 +444,23 @@ def stop_at_ends(
     reach_per_code[reached.index.to_numpy()] = reached.to_numpy()
 
     within = past <= reach_per_code[codes]
+    sizes = read_mappings["utr_size"]
+    fallen_back = np.zeros(len(read_mappings), dtype=bool)
     if clamp:
         kept = read_mappings.copy()
         stop = annotated_per_name[codes] + reach_per_code[codes]
-        kept["utr_size"] = np.minimum(kept["utr_size"].to_numpy(), stop).astype(
-            kept["utr_size"].dtype
+        kept["utr_size"] = np.minimum(sizes.to_numpy(), stop).astype(sizes.dtype)
+    elif ANNOTATED_SIZE in read_mappings.columns:
+        annotated_sizes = read_mappings[ANNOTATED_SIZE].to_numpy()
+        fallen_back = ~within & (annotated_sizes >= 0)
+        keep = within | fallen_back
+        kept = read_mappings[keep].copy()
+        kept["utr_size"] = np.where(within, sizes.to_numpy(), annotated_sizes)[keep].astype(
+            sizes.dtype
         )
     else:
         kept = read_mappings[within]
+    kept = kept.drop(columns=ANNOTATED_SIZE, errors="ignore")
     reach = pd.Series(reach_per_code, index=names.categories).reindex(regions.index).fillna(0)
     reach = reach.to_numpy(np.int64)
     cut = regions["extension"].to_numpy(np.int64) - reach
@@ -390,11 +471,13 @@ def stop_at_ends(
 
     module_logger().info(
         "The read ends of %s UTRs continue past their annotated end: their extensions stop "
-        "after a median of %s nt; %s of %s molecules lie past where they stop (%s).",
+        "after a median of %s nt; %s of %s molecules lie past where they stop (%s), %s of "
+        "them also inside the annotated UTR, where they are counted.",
         int((reach > 0).sum()),
         int(np.median(reach[reach > 0])) if (reach > 0).any() else 0,
         int((~within).sum()),
         len(read_mappings),
         "placed where they stop" if clamp else "left out",
+        int(fallen_back.sum()),
     )
     return kept, regions

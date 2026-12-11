@@ -23,7 +23,9 @@ from utrcalling.core import (
     core,
     helpers,
     peak_calling_anndata,
+    protocol,
     utr_extension,
+    utr_mapping,
     utr_reference,
 )
 from utrcalling.core.utr_extension import Extension
@@ -166,7 +168,10 @@ class TestExtendRegions(_Gtf):
             np.where(lower, extended.end, extended.end - extended.extension), annotated.end
         )
         self.assertNotIn("utr_reference", annotated.attrs)
-        self.assertEqual(extended.attrs["utr_reference"], {"extend_utrs": 500, "extension_gap": 20})
+        self.assertEqual(
+            extended.attrs["utr_reference"],
+            {"extend_utrs": 500, "extension_gap": 20, "utr_end": "five_prime"},
+        )
 
     def test_genes_on_the_other_strand_stop_protocols_that_count_both(self):
         regions = self._five_prime(both_strands=True)
@@ -184,7 +189,9 @@ class TestExtendRegions(_Gtf):
         regions = self._reference(THREE_PRIME_GTF, "three_prime_utr", extension)
         expected = {
             "V": (1, 80, 0),  # the chromosome's first base
-            "H": (30000, 30799, 299),  # through its own exon, before I's
+            # Through its own exon, and 2 nt before I's: the read loop counts 1 nt
+            # past a 3' end.
+            "H": (30000, 30798, 298),
             "J": (39500, 40300, 500),  # - strand: the 3' end is the start
             "R": (50050, 50100, 0),  # touches T
             "L": (70050, 70100, 0),  # ends at a splice site
@@ -195,8 +202,44 @@ class TestExtendRegions(_Gtf):
                 row = regions.loc[name]
                 self.assertEqual((row.start, row.end, row.extension), (start, end, added))
         self.assertEqual(
-            regions.attrs["utr_reference"], {"extend_utrs": 500, "extension_gap": "none"}
+            regions.attrs["utr_reference"],
+            {"extend_utrs": 500, "extension_gap": "none", "utr_end": "three_prime"},
         )
+
+    def test_convergent_extensions_share_the_room_between_them(self):
+        # A (+) and B (-) end 399 nt apart; C (-) lies inside A, on the other strand.
+        text = "".join(
+            [
+                _line("exon", 1000, 2000, "+", "A", "TA1"),
+                _line("three_prime_utr", 1500, 2000, "+", "A", "TA1"),
+                _line("exon", 1600, 1800, "-", "C", "TC1"),
+                _line("three_prime_utr", 1600, 1700, "-", "C", "TC1"),
+                _line("exon", 2400, 3200, "-", "B", "TB1"),
+                _line("three_prime_utr", 2400, 2900, "-", "B", "TB1"),
+                # F and G (+) grow the same way: F keeps its 500 nt.
+                _line("exon", 4000, 4100, "+", "F", "TF1"),
+                _line("three_prime_utr", 4000, 4100, "+", "F", "TF1"),
+                _line("exon", 6000, 6100, "+", "G", "TG1"),
+                _line("three_prime_utr", 6000, 6100, "+", "G", "TG1"),
+            ]
+        )
+        stranded = self._reference(text, "three_prime_utr", Extension(500, "three_prime"))
+        self.assertEqual((stranded.loc["A", "end"], stranded.loc["B", "start"]), (2500, 1900))
+        both = self._reference(
+            text, "three_prime_utr", Extension(500, "three_prime", both_strands=True)
+        )
+        # Each takes half of the 399 nt, less the nt past its end that the read loop counts.
+        self.assertEqual((both.loc["A", "end"], both.loc["A", "extension"]), (2198, 198))
+        self.assertEqual((both.loc["B", "start"], both.loc["B", "extension"]), (2201, 199))
+        self.assertEqual(both.loc["C", "extension"], 0)  # inside A
+        self.assertEqual(both.loc["F", "extension"], 500)
+        five = self._reference(
+            text.replace("three_prime_utr", "five_prime_utr"),
+            "five_prime_utr",
+            Extension(500, "five_prime", both_strands=True),
+        )
+        # 5' ends grow away from each other here: nothing to share.
+        self.assertEqual((five.loc["A", "start"], five.loc["B", "end"]), (1000, 3400))
 
     def test_a_utr_at_the_chromosome_end_stays(self):
         extension = Extension(500, "three_prime", chromosome_lengths={"1": 70500})
@@ -279,7 +322,10 @@ class TestNoncodingGenes(_Gtf):
         self.assertEqual(regions.loc["L", "transcript_id"], "TL1,TL2")
         self.assertEqual(regions.loc["L", "gene_name"], "l")
         self.assertListEqual(regions.noncoding.tolist(), [False, True, True])
-        self.assertEqual(regions.attrs["utr_reference"], {"noncoding_biotypes": ["lncRNA"]})
+        self.assertEqual(
+            regions.attrs["utr_reference"],
+            {"noncoding_biotypes": ["lncRNA"], "utr_end": "five_prime"},
+        )
 
     def test_last_exons_for_3_prime_data(self):
         regions = self._reference("three_prime_utr", "three_prime")
@@ -300,7 +346,8 @@ class TestNoncodingGenes(_Gtf):
         regions = self._reference(biotypes=("snoRNA", "lncRNA"))
         self.assertListEqual(list(regions.index), ["A", "L", "S", "P"])
         self.assertEqual(
-            regions.attrs["utr_reference"], {"noncoding_biotypes": ["snoRNA", "lncRNA"]}
+            regions.attrs["utr_reference"],
+            {"noncoding_biotypes": ["snoRNA", "lncRNA"], "utr_end": "five_prime"},
         )
 
     def test_with_an_extension(self):
@@ -318,7 +365,12 @@ class TestNoncodingGenes(_Gtf):
         self.assertEqual(regions.loc["A", "start"], 700)
         self.assertEqual(
             regions.attrs["utr_reference"],
-            {"extend_utrs": 300, "extension_gap": 20, "noncoding_biotypes": ["lncRNA"]},
+            {
+                "extend_utrs": 300,
+                "extension_gap": 20,
+                "noncoding_biotypes": ["lncRNA"],
+                "utr_end": "five_prime",
+            },
         )
 
     def test_biotypes_missing_from_the_annotation(self):
@@ -468,6 +520,12 @@ class TestStopAtEnds(unittest.TestCase):
         self.assertEqual((regions.loc["U1", "start"], regions.loc["U1", "end"]), (1090, 1599))
         self.assertEqual((regions.loc["U2", "start"], regions.loc["U2", "end"]), (5000, 5499))
 
+    def test_utrs_that_the_reference_lacks(self):
+        with self.assertRaisesRegex(ValueError, "the reference lacks \\(X1"):
+            utr_extension.stop_at_ends(
+                _molecules([("U1", "a", 10), ("X1", "a", 5)]), _regions(), "three_prime", 20
+            )
+
     def test_clamping_protocols_place_the_ends_past_the_stop_at_it(self):
         kept, regions = utr_extension.stop_at_ends(
             _molecules(self.ROWS), _regions(), "three_prime", gap=20, clamp=True
@@ -478,6 +536,115 @@ class TestStopAtEnds(unittest.TestCase):
         )
         self.assertEqual(kept.utr_size.dtype, np.int32)
         self.assertEqual(regions.loc["U1", "extension"], 20)
+
+
+class TestMoleculesWithReadsInsideTheUtr(unittest.TestCase):
+    """Protocols with one molecule per UMI and UTR: what its reads inside the annotated UTR give."""
+
+    def test_stop_falls_back_on_them(self):
+        molecules = _molecules([("U1", "a", 560), ("U1", "b", 570), ("U1", "a", 505)])
+        molecules[utr_extension.ANNOTATED_SIZE] = np.array([120, -1, 505], dtype=np.int32)
+        kept, regions = utr_extension.stop_at_ends(molecules, _regions(), "three_prime", gap=20)
+        # The stop is 5 nt past the UTR: the first molecule falls back on its
+        # reads inside the UTR, the second has none and is left out.
+        self.assertEqual(regions.loc["U1", "extension"], 5)
+        self.assertListEqual(kept.utr_size.tolist(), [120, 505])
+        self.assertEqual(kept.utr_size.dtype, np.int32)
+        self.assertNotIn(utr_extension.ANNOTATED_SIZE, kept.columns)
+
+    def _batch(self, platform, annotated_size, extended=True, **kwargs):
+        """The read loop on reads of three UMIs, with an extended 5' UTR (+, 0-based 900-1100)."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        bam = tmp / "S1.bam"
+        reads = [
+            ("r1_AAAAAAAA", 950),  # size 150: in the extension (annotated up to 100)
+            ("r2_AAAAAAAA", 1050),  # size 50
+            ("r3_AAAAAAAA", 1070),  # size 30
+            ("r4_CCCCCCCC", 960),  # size 140, no read inside
+            ("r5_GGGGGGGG", 1080),  # size 20
+        ]
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 3000}]}
+        with pysam.AlignmentFile(str(bam), "wb", header=header) as out:
+            for name, start in sorted(reads, key=lambda read: read[1]):
+                out.write(_read1(name, start))
+        pysam.index(str(bam))
+        protocol_ = protocol.create(
+            platform,
+            3,
+            annotations=pd.DataFrame({"sample_id": ["S1"]}),
+            alignments=str(bam),
+            **kwargs,
+        )
+        interval = utr_mapping._IntervalData(
+            "1", 900, 1100, "+", annotated_size=annotated_size, extended=extended
+        )
+        result = utr_mapping._process_interval_batch(
+            str(bam), [("U", interval)], protocol_, protocol_.read_in_pair, None
+        )
+        return result[2], result[5]
+
+    def test_keep_first(self):
+        sizes, annotated = self._batch("smart-seq_cap-readname", annotated_size=100)
+        self.assertListEqual(sizes, [150, 140, 20])  # the first read of each UMI
+        self.assertListEqual(annotated, [50, -1, 20])  # its first read inside the UTR
+
+    def test_keep_max(self):
+        sizes, annotated = self._batch(
+            "smart-seq_cap-readname", annotated_size=100, dedup_strategy="keep_max"
+        )
+        self.assertListEqual(sizes, [150, 140, 20])
+        self.assertListEqual(annotated, [50, -1, 20])  # its longest read inside the UTR
+
+    def test_parallel_and_sequential_paths_agree(self):
+        # 60 extended UTRs, more than the 50 above which intervals are mapped in
+        # parallel: a UMI with reads in the extension and inside, one only past it.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        bam = tmp / "S1.bam"
+        intervals, reads = {}, []
+        for number in range(60):
+            start = 1_000 + 1_000 * number
+            intervals[f"U{number}"] = utr_mapping._IntervalData(
+                "1", start, start + 500, "+", annotated_size=400, extended=True
+            )
+            reads += [
+                (f"a{number}_AAAAAAAA", start + 50),  # size 450, past the annotated UTR
+                (f"b{number}_AAAAAAAA", start + 300 + number),  # inside
+                (f"c{number}_CCCCCCCC", start + 20),  # only past it
+            ]
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 70_000}]}
+        with pysam.AlignmentFile(str(bam), "wb", header=header) as out:
+            for name, start in sorted(reads, key=lambda read: read[1]):
+                out.write(_read1(name, start))
+        pysam.index(str(bam))
+        protocol_ = protocol.create(
+            "smart-seq_cap-readname",
+            3,
+            annotations=pd.DataFrame({"sample_id": ["S1"]}),
+            alignments=str(bam),
+        )
+        mapped = {
+            parallel: utr_mapping.map_reads_to_utr(
+                str(bam), intervals, protocol_, parallel=parallel, n_jobs=2
+            )
+            for parallel in (True, False)
+        }
+        pd.testing.assert_frame_equal(mapped[True], mapped[False])
+        annotated = mapped[True][utr_extension.ANNOTATED_SIZE]
+        self.assertEqual(annotated.dtype, np.int32)
+        self.assertListEqual(sorted(set(annotated[annotated >= 0] + 0)), list(range(141, 201)))
+        self.assertEqual((annotated == -1).sum(), 60)
+
+    def test_utrs_that_are_not_extended_keep_their_sizes(self):
+        sizes, annotated = self._batch("smart-seq_cap-readname", annotated_size=200, extended=False)
+        self.assertListEqual(annotated, sizes)
+
+    def test_only_protocols_with_one_molecule_per_umi(self):
+        _, annotated = self._batch("bulk_5prime", annotated_size=100)
+        self.assertIsNone(annotated)  # one molecule per UMI and 5' end
+        _, annotated = self._batch("smart-seq_cap-readname", annotated_size=None)
+        self.assertIsNone(annotated)  # the UTRs are not extended
 
 
 class TestSitesInExtensions(unittest.TestCase):
@@ -559,6 +726,29 @@ class TestSitesOfExtendedMatrices(unittest.TestCase):
         joined = anndata_processing.concatenate_adata([first, second])
         self.assertEqual(joined.shape, (4, 5))
         self._check(joined.var, [100, 101, 560, 561, 40])
+
+    def test_concatenate_matrices_whose_extensions_stopped_apart(self):
+        first, second = _raw_sizes(), _raw_sizes()
+        second.obs_names = ["s3", "s4"]
+        # The second run's extension of U stopped 40 nt earlier; V is not extended there.
+        second.var["end"] = np.where(second.var.utr_name == "U", 1559, 5099)
+        second.var["extension"] = np.where(second.var.utr_name == "U", 60, 0)
+        second = second[:, ["g_1-100", "g_3-560", "h_1-40"]].copy()
+        plain = _raw_sizes()
+        plain.obs_names = ["s5", "s6"]
+        plain.var = plain.var.drop(columns=["extension", "in_extension"])
+        joined = anndata_processing.concatenate_adata([first, second, plain])
+        self.assertEqual(joined.shape, (6, 5))
+        self._check(joined.var, [100, 101, 560, 561, 40])
+        u = joined.var[joined.var.utr_name == "U"]
+        self.assertEqual(set(zip(u.start, u.end, u.extension, strict=True)), {(1000, 1599, 100)})
+
+    def test_mean_sizes_have_no_sites(self):
+        sizes = _raw_sizes()
+        sizes.obs.index.name = "sample"
+        means = anndata_processing.compute_utr_size_means(sizes)
+        self.assertNotIn("in_extension", means.var)
+        self.assertIn("extension", means.var)
 
     def test_peak_table(self):
         table = peak_calling_anndata.peak_table(_raw_sizes(), bandwidth=3, n_jobs=1)
@@ -697,6 +887,63 @@ class TestExtendUtrsCommand(unittest.TestCase):
         np.testing.assert_array_equal(counted.X.toarray(), ran.X.toarray())
         self.assertEqual(counted.uns["utrcalling"]["extension_gap"], 20)
 
+    def test_molecules_past_the_stop_with_reads_in_the_utr_are_kept(self):
+        """keep_first: a UMI whose first read lies past the stop still counts, by its reads inside."""
+        reads = (
+            ("r0_TTTTTTTT", 650),  # size 450: only past the stop
+            ("r1_AAAAAAAA", 700),  # size 400, the first of its UMI, past the stop
+            ("r2_CCCCCCCC", 990),  # size 110, in the extension
+            ("r3_AAAAAAAA", 1050),  # size 50
+            ("r4_GGGGGGGG", 1050),
+        )
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 3000}]}
+        with pysam.AlignmentFile(str(self.bam), "wb", header=header) as out:
+            for name, start in reads:
+                out.write(_read1(name, start))
+        pysam.index(str(self.bam))
+
+        def sizes(out, *options):
+            common = ["-a", self.bam, "-A", "samples.csv", "-f", "five_prime_utr"]
+            common += ["-p", "smart-seq_cap-readname", "-v", "3"]
+            self._main("run", self.gtf, *common, "-r", "-o", out, "--no-log-file", *options)
+            adata = ad.read_h5ad(out)
+            counts = np.asarray(adata.X.sum(axis=0)).ravel()
+            return dict(zip(adata.var.utr_size, counts, strict=True))
+
+        self.assertEqual(sizes("plain.h5ad"), {50: 2})
+        self.assertEqual(sizes("stopped.h5ad", "--extend-utrs", "500"), {50: 2, 110: 1})
+        every = sizes("every.h5ad", "--extend-utrs", "500", "--extension-gap", "none")
+        self.assertEqual(every, {50: 1, 110: 1, 400: 1, 450: 1})
+
+    def test_count_checks_the_reference(self):
+        common = ["-a", self.bam, "-A", "samples.csv", "-f", "five_prime_utr", "-p", "bulk_5prime"]
+        self._main("map-reads", self.gtf, *common, "--extend-utrs", "500", "--no-log-file")
+        count = ["count", "intermediate/utr_reference_regions.parquet"]
+        count += ["-c", "intermediate/UTR_sizes_counts.parquet", "-A", "samples.csv"]
+        # A 3' protocol for a reference extended at the 5' ends.
+        from utrcalling import runtime
+
+        stderr = io.StringIO()
+        argv = ["utrcalling", *count, "-p", "10x", "-o", "wrong.h5ad", "--no-log-file"]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            runtime.main()
+        self.assertEqual(stop.exception.code, 2)
+        error = " ".join(stderr.getvalue().replace("│", " ").split())
+        self.assertIn("made for reads that mark the UTRs' five prime end", error)
+        # A reference whose settings were lost (pandas before 2.1): the default stop.
+        reference = pd.read_parquet("intermediate/utr_reference_regions.parquet")
+        reference.attrs = {}
+        reference.to_parquet("bare.parquet")
+        count[1] = "bare.parquet"
+        with self.assertLogs("utrcalling", "WARNING") as logs:
+            self._main(*count, "-p", "bulk_5prime", "-r", "-o", "bare.h5ad", "--no-log-file")
+        self.assertIn("settings were lost", "\n".join(logs.output))
+        self.assertListEqual(ad.read_h5ad("bare.h5ad").var.extension.tolist(), [10, 10])
+
     def test_gene_level(self):
         genes = self._run("genes.h5ad", "--extend-utrs", "500", "-s", "gene")
         self.assertListEqual(genes.var.utr_size.tolist(), [50, 110])
@@ -775,6 +1022,47 @@ class TestExtendUtrsCommand(unittest.TestCase):
     def test_a_gap_without_an_extension_is_refused(self):
         error = self._refusal("--extension-gap", "10")
         self.assertIn("--extension-gap needs --extend-utrs: no UTR is extended.", error)
+
+
+class TestThreePrimeEnds(unittest.TestCase):
+    """The read loop counts a read 1 nt past a 3' end: an extension leaves that nt to no gene."""
+
+    def test_a_read_at_the_next_gene_is_not_counted(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        cwd = Path.cwd()
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, cwd)
+        # A (+, 3'UTR 1001-1100), and the exon of another gene C from 1201.
+        Path("annotation.gtf").write_text(
+            _line("exon", 901, 1100, "+", "A", "TA1")
+            + _line("three_prime_utr", 1001, 1100, "+", "A", "TA1")
+            + _line("exon", 1201, 1300, "+", "C", "TC1")
+        )
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 3000}]}
+        with pysam.AlignmentFile("S1.bam", "wb", header=header) as out:
+            # Reads whose last base is the 1-based 1200 (before C) and 1201 (C's first).
+            for name, last in (("in_gap", 1199), ("in_c", 1200)):
+                a = _read1(name, last - 29, length=30)
+                a.flag = 0  # an unpaired read on +
+                a.next_reference_id = -1
+                a.next_reference_start = -1
+                a.template_length = 0
+                out.write(a)
+        pysam.index("S1.bam")
+        pd.DataFrame({"sample_id": ["S1"]}).to_csv("samples.csv", index=False)
+        from utrcalling import runtime
+
+        argv = ["utrcalling", "run", "annotation.gtf", "-a", "S1.bam", "-A", "samples.csv"]
+        argv += ["-p", "standard_smartseq", "-r", "-o", "a.h5ad", "--no-log-file"]
+        argv += ["--extend-utrs", "500", "--extension-gap", "none"]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            runtime.main()
+        sites = ad.read_h5ad("a.h5ad")
+        # A stops 2 nt before C: the read loop still counts 1200, 1 nt past its end.
+        self.assertListEqual(sites.var.end.tolist(), [1199])
+        self.assertListEqual(sites.var.utr_size.tolist(), [199])  # the read before C only
+        self.assertEqual(sites.X.sum(), 1)
 
 
 class TestClampingProtocols(unittest.TestCase):

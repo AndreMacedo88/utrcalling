@@ -79,8 +79,7 @@ def count_sites(
     from utrcalling.core.peak_calling.settings import OPTIMIZE
 
     logger = module_logger()
-    # How the UTR reference was made: --extend-utrs, --include-noncoding.
-    reference_settings = utr_reference_regions.attrs.get("utr_reference", {})
+    reference_settings = _reference_settings(utr_reference_regions, protocol_)
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
@@ -103,6 +102,8 @@ def count_sites(
             gap,
             clamp=protocol_.clamp_out_of_bounds,
         )
+    elif utr_extension.ANNOTATED_SIZE in read_mappings.columns:  # needed only to stop
+        read_mappings = read_mappings.drop(columns=utr_extension.ANNOTATED_SIZE)
 
     if summarization_level.lower() != "utr":
         logger.info(f"Collapsing UTR size information to {summarization_level}-level")
@@ -195,6 +196,37 @@ def count_sites(
     peaks_out = f"{out_stem}_kde.h5ad" if raw_sizes else out
     _write(peaks, peaks_out, matrix="peaks", **peak_calling, **settings)
     logger.info(f"Wrote KDE peaks to {peaks_out}")
+
+
+def _reference_settings(reference: pd.DataFrame, protocol_: Protocol) -> dict[str, Any]:
+    """How the UTR reference was made (--extend-utrs, --include-noncoding), for these reads.
+
+    Raises:
+        SettingsError: If the reference was made for the other end of the UTRs
+            than the protocol's reads mark.
+    """
+    from utrcalling.commands.options import SettingsError
+    from utrcalling.core import utr_extension
+    from utrcalling.core.module_log import module_logger
+
+    settings = dict(reference.attrs.get("utr_reference", {}))
+    if "extension" in reference.columns and "extension_gap" not in settings:
+        # pandas before 2.1 drops the attrs of the parquet files it reads.
+        module_logger().warning(
+            "The UTR reference reaches past the annotated UTRs (--extend-utrs), but its "
+            "settings were lost when it was stored: the extensions stop where the read "
+            "ends stop, with a gap of %s nt.",
+            utr_extension.DEFAULT_GAP,
+        )
+        settings["extension_gap"] = utr_extension.DEFAULT_GAP
+    if settings.get("utr_end", protocol_.utr_end) != protocol_.utr_end:
+        raise SettingsError(
+            f"The UTR reference was made for reads that mark the UTRs' "
+            f"{settings['utr_end'].replace('_', ' ')} end, and {type(protocol_).__name__} "
+            f"reads mark their {protocol_.utr_end.replace('_', ' ')} end: give count the "
+            "protocol that map-reads was given."
+        )
+    return settings
 
 
 def _write(adata: anndata.AnnData, path: str, **record: Any) -> None:

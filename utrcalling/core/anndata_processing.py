@@ -204,7 +204,9 @@ def compute_utr_size_means(
     obs_index_name = adata.obs.index.name
     adata.var = adata.var.set_index(utr_name_column)
 
-    var_new = adata.var[~adata.var.index.duplicated(keep="first")].drop("utr_size", axis=1)
+    var_new = adata.var[~adata.var.index.duplicated(keep="first")].drop(
+        columns=["utr_size", "in_extension"], errors="ignore"
+    )
 
     # Not adata.to_df(): anndata 0.14 makes sparse columns, and fails on the
     # repeated UTR names of the columns.
@@ -274,9 +276,13 @@ def concatenate_adata(
     del prepared
 
     # Reconstruct var metadata from originals: the columns of each UTR, not of its sites
-    per_site = [column for column in ("utr_size", "in_extension") if column in var_dfs[0]]
-    all_var = pd.concat(var_dfs, axis=0).drop(per_site, axis=1).drop_duplicates()
+    all_var = pd.concat(var_dfs, axis=0).drop(columns=["utr_size", "in_extension"], errors="ignore")
     del var_dfs
+    if "extension" in all_var.columns:
+        all_var = _extensions_of_all(all_var)
+    # One row per UTR: where matrices disagree on a UTR's columns (such as a
+    # bandwidth that a rule set from each run's molecules), the first's.
+    all_var = all_var.drop_duplicates(subset="utr_name")
 
     # Parse canonical var_names back into (utr_name, utr_size)
     split = adata_concat.var_names.to_series().str.rsplit("|", n=1, expand=True)
@@ -294,6 +300,25 @@ def concatenate_adata(
     adata_concat.var = var_new
 
     return adata_concat
+
+
+def _extensions_of_all(var: pd.DataFrame) -> pd.DataFrame:
+    """One extent per UTR for matrices whose UTRs reached past their ends by different lengths.
+
+    Where an extension stops depends on the samples counted together (see
+    utr_extension.stop_at_ends), so the matrices of separate runs can give the
+    same UTR different coordinates. Each UTR takes the furthest of them, which
+    holds the sites of all matrices; matrices without extensions extend it by 0.
+    """
+    var = var.copy()
+    var["extension"] = var["extension"].fillna(0).astype(np.int64)
+    furthest = var.groupby("utr_name", sort=False).agg(
+        start=("start", "min"), end=("end", "max"), extension=("extension", "max")
+    )
+    names = var["utr_name"]
+    for column in ("start", "end", "extension"):
+        var[column] = names.map(furthest[column]).to_numpy()
+    return var
 
 
 def utr_annotations(var: pd.DataFrame, utr_name_column: str = "utr_name") -> pd.DataFrame:
