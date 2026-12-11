@@ -150,6 +150,116 @@ S1,control
 S2,interferon
 ```
 
+## UTRs past their annotated ends
+
+Annotations often put a transcript's ends a little inside the real ones. A
+read whose 5' end lies upstream of an annotated 5'UTR, or whose 3' end lies
+downstream of an annotated 3'UTR, then falls outside every UTR: utrcalling
+leaves it out (as `outside_utr` in the mapping summary), and the UTR's sizes
+stop at the annotated end. This is common. In a bulk 5' library (capped
+reads, Ensembl 104), 5% of the reads that start in or near a 5'UTR started
+upstream of it, most within 50 nt: for 1,067 of the 5,358 5'UTRs with at least
+100 reads, more than a tenth of their reads, and for some nearly all (the
+annotated 5'UTR of the histone gene H2ac23 is 2 nt long, and its start site
+lies 30 nt upstream). In 3' 10x data, 7.1% of the 3' ends lay up to 50 nt past
+the annotated 3' ends.
+
+`--extend-utrs N` (on `run` and `map-reads`) lets each UTR reach up to N nt
+past that end, to count these reads. Off by default: without it, utrcalling
+maps to the annotated UTRs, as before.
+
+- **Which end.** The end the protocol's reads mark: the 5' end of 5'UTRs for
+  5' protocols, the 3' end of 3'UTRs for 3' protocols. The other end stays,
+  so sizes keep their meaning: a site past the annotated end has a size longer
+  than the annotated UTR, and `in_extension` in its `.var` row.
+- **Which UTRs.** Only those whose end is a transcript's end. A UTR region
+  that ends at a splice site, such as the part of a 5'UTR in its second exon,
+  stays as it is.
+- **What stops it.** An exon of another gene on the same strand (on either
+  strand for protocols that count reads of both, such as `bulk_pe`), another
+  UTR region (so regions never merge, and the annotated ones keep their names
+  and sizes), or the chromosome's end. The exons of the UTR's own gene do not
+  stop it: a non-coding isoform that starts further upstream shows that the
+  gene is transcribed there.
+- **Where it stops.** Where the read ends stop continuing the UTR's end: from
+  the annotated end outwards, as long as the next position with read ends,
+  pooled over all the input files, is at most 20 nt away
+  (`--extension-gap`). It takes in the sites that the annotation cuts through
+  or just misses, and leaves out the scattered ends further out.
+  `--extension-gap none` counts every read end within N nt instead.
+
+```bash
+# Bulk 5' libraries: 5'UTRs reaching up to 500 nt upstream, where the 5' ends go
+utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
+    -p bulk_5prime --umi-length 8 -f five_prime_utr --extend-utrs 500 -r -o tss.h5ad
+```
+
+Why a gap, and not a fixed length: past the first few dozen nt, read ends are
+often something else.
+
+- **3' data** (10x, two mouse SVZ libraries, chromosomes 11 and 19): of the 3'
+  ends up to 50 nt past the annotated 3' ends, 43% have a polyadenylation
+  signal (AATAAA or ATTAAA) 10 to 35 nt upstream, against 69% inside the
+  UTRs. Further out, 9 to 12%, about what any stretch of the genome has: they
+  are not polyadenylation sites. With a gap of 20 nt, the extensions take in
+  98% of the first and almost none of the second (a median of 7 nt).
+- **5' data** (capped reads, 23 libraries): the extensions take in 91% of the
+  5' ends up to 2 kb upstream, a median of 32 nt. What they leave out are
+  separate start sites further upstream. Their reads often reach the annotated
+  5'UTR, so many are alternative start sites of the same gene, but tag data
+  cannot tell them from the start sites of other transcripts. To count them
+  too, use `--extension-gap none`. The extensions also take in reads whose
+  first base was added at the cap during reverse transcription: it does not
+  match the genome and puts the 5' end 1 nt upstream (44% of the reads 1 nt
+  upstream of an annotated 5'UTR in one library, against 2% at its start).
+  utrcalling counts them where they align, 1 nt past the annotated end;
+  without an extension it left them out, even at correctly annotated start
+  sites.
+
+Because the stop pools the read ends of all inputs, it depends a little on
+which samples are run together, and on their depth: two halves of the same
+data (by cell line for 23 bulk 5' libraries, one library each for the 3' data)
+placed it within 10 nt of each other for 58% (5') and 84% (3') of the extended
+UTRs, but only 1.6% (5') and 3.2% (3') of the molecules in the extensions lay
+where they disagreed.
+`map-reads` maps the reads up to N nt past each UTR, and `count` decides where
+each extension stops, over all the read mappings it is given: give `count`
+all the samples at once.
+
+Recommended for 5'- and 3'-end data (`bulk_5prime`, `smart-seq_cap`, `10x`,
+`5prime10x`): `--extend-utrs 500`. The read ends of full-length protocols
+(`standard_*`, `truseq`, `bulk_pe`) cover the whole transcript, so there the
+stop follows the reads' coverage instead, read-through included: use it with
+care.
+
+Sites in the extensions are numbered after the other sites of their gene
+(`<gene>_<n>-<size>`), so that the annotated sites keep their names. With a
+fixed bandwidth they mostly do: on the 23 bulk 5' libraries, 95% of the sites
+kept their names and counts (5 nt, linear kernel). A bandwidth rule
+(`-b scott`, which `-b optimize` chose for these data) sets each UTR's
+bandwidth from all its molecules, so a UTR that gains sites in its extension
+gets a slightly wider bandwidth (a median of 6.2 to 7.5 nt here), and its
+other peaks can move too: 63% of the sites kept their names.
+
+### Non-coding genes
+
+Non-coding genes, such as lncRNAs, have no UTRs, so utrcalling does not see
+the ends of their transcripts. `--include-noncoding` treats the exon that
+holds the end the protocol's reads mark as a UTR: the first exon of each
+non-coding transcript for 5' protocols, its last exon for 3' protocols, with
+sizes counted from its other end, as for UTRs. Their sites have `noncoding` in
+the `.var`. By default it takes the transcripts of the biotype `lncRNA`;
+`--noncoding-biotypes` chooses others, as the GTF names them
+(`transcript_biotype` in Ensembl's, `transcript_type` in GENCODE's). It
+leaves out the exons that overlap an exon of a gene with UTRs on the same
+strand, so the UTRs of coding genes stay as they are. With `--extend-utrs`,
+these exons are extended too.
+
+Protein-coding transcripts without an annotated UTR are not added: most are
+incomplete in the annotation (in Ensembl 104 for mouse, 57% of those without a
+5'UTR and 77% of those without a 3'UTR are tagged `start_NF` or `end_NF`), so
+their annotated ends are not transcript ends.
+
 ## Running the pipeline
 
 `utrcalling run` takes the annotation, the BAM files and the table, and writes
@@ -193,6 +303,8 @@ The options that matter most:
 | Option | Description |
 | --- | --- |
 | `--feature / -f` | UTR type: `three_prime_utr` (default) or `five_prime_utr`. |
+| `--extend-utrs`, `--extension-gap` | Let UTRs reach up to N nt past their annotated end, where the read ends go (see [UTRs past their annotated ends](#utrs-past-their-annotated-ends)). |
+| `--include-noncoding`, `--noncoding-biotypes` | Count the ends of non-coding genes too (see [Non-coding genes](#non-coding-genes)). |
 | `--summarization-level / -s` | `utr` (default), or `gene` to join the UTRs of each gene. |
 | `--raw-sizes / -r` | Output both raw UTR sizes and KDE peaks. |
 | `--kde-bandwidth / -b` | KDE bandwidth for peak calling: a number of nt (default: 12), or a rule that sets one per UTR from the spread of its sizes, `scott` or `silverman`, optionally scaled (`scott:0.5`). |

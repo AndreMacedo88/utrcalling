@@ -37,6 +37,8 @@ rather than the names:
 | `chrom`, `start`, `end`, `strand` | The UTR in the genome (1-based, inclusive) |
 | `transcript_id` | The transcripts whose UTRs make it |
 | `bandwidth` | The UTR's bandwidth, when a rule (`-b scott`) set it |
+| `extension`, `in_extension` | With `--extend-utrs`: how many nt the UTR reaches past its annotated end (`start` and `end` include them), and whether the site lies there |
+| `noncoding` | With `--include-noncoding`: whether the UTR is the end exon of a non-coding gene |
 
 A UTR is a stretch of the genome where the annotation's UTRs of one strand
 overlap. A UTR spliced into several exons is several UTRs here (`gene`,
@@ -55,7 +57,9 @@ protocol, the `summarization_level`, `utr_end` (where its sizes count from:
 table with a row per BAM file: `error_rate_per_base`,
 `default_error_rate_used`, `effective_umi_space_share` and `umis_removed`), the
 peak calling (`peak_caller`, `kernel`, `bandwidth`, and the `bandwidth_scores`
-of `-b optimize`), how cells were summed into units (`pseudobulk_by`,
+of `-b optimize`), how far the UTRs reached past their annotated ends
+(`extend_utrs` and `extension_gap`, with `--extend-utrs`), the non-coding
+transcripts added (`noncoding_biotypes`, with `--include-noncoding`), how cells were summed into units (`pseudobulk_by`,
 `pseudobulk_bins`) and the mapping summary. The `qc` commands read it.
 
 ```python
@@ -82,6 +86,7 @@ molecules it kept:
 | `reads` | Kept, each at a UTR size (`clamped_to_utr_end` of them placed at the UTR's end) |
 | `molecules` | Left after removing UMI duplicates (see `--dedup-strategy`) and UMI errors (`--umi-error-correction`), or the second mate of each fragment |
 | `molecules_after_merge` | After merging the samples (`-m intersection` keeps the UTRs all samples have) |
+| `molecules_after_extension_stop` | With `--extend-utrs`: within the UTR extensions where the read ends stop (protocols that place reads past a UTR's end at its end keep them all) |
 | `molecules_after_size_filter` | After removing UTR sizes below 2 (3' protocols) |
 | `molecules_in_cell_list` | In the cells of the annotation file (10x) |
 | `molecules_counted` | In the count matrix |

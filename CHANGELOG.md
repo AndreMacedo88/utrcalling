@@ -3,6 +3,44 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [Unreleased]
+
+### Added
+
+- **`--extend-utrs N` (`run`, `map-reads`)**: let each UTR reach up to N nt past
+  its annotated end, to count the reads whose end lies there: past the 5' end
+  of 5'UTRs for 5' protocols, past the 3' end of 3'UTRs for 3' protocols, where
+  that end is a transcript's end. Annotations often put transcript ends a
+  little inside the real ones, and these reads were left out (`outside_utr`).
+  An extension never enters the exons of another gene (on either strand for
+  protocols that count reads of both) or another UTR, and stops where the read
+  ends stop: from the annotated end outwards, at the first stretch of more
+  than 20 nt without read ends over all the inputs (`--extension-gap`; `none`
+  counts every read end within N nt). The other end of each UTR stays, so UTR
+  sizes keep their meaning; sites in the extensions are longer than the
+  annotated UTR, marked in `.var["in_extension"]`, and numbered after the other
+  sites of their gene, so the annotated sites keep their names. `count`
+  decides where the extensions stop, over all the read mappings it is given.
+  Off by default: without it, every output is the same as before. On 23 bulk
+  5' libraries (capped reads, `--extend-utrs 500`), 6% more molecules: 12,511
+  5'UTRs reach a median of 32 nt upstream, and some recover most of their
+  reads (Sod1 15,183 to 91,158 molecules; H2ac23, whose annotated 5'UTR is 2 nt
+  long, 25 to 64,671). In 3' 10x data, 8% more molecules, from 3' ends a median
+  of 7 nt past the annotated 3' ends; the 3' ends further out, which the stop
+  leaves out, have a polyadenylation signal no more often than any stretch of
+  the genome.
+- **`--include-noncoding` (`run`, `map-reads`)**: count the ends of non-coding
+  genes, which have no UTRs: the first exon of each non-coding transcript for
+  5' protocols, its last exon for 3' protocols, as if it were a UTR
+  (`.var["noncoding"]`). lncRNAs by default, other biotypes with
+  `--noncoding-biotypes`; exons that overlap a coding gene's are left out.
+  On the same 23 libraries, 10,946 sites of non-coding genes with 1.6
+  million molecules (2% of all), such as the start sites of Malat1 and Gas5.
+- Count matrices record `extend_utrs`, `extension_gap` and
+  `noncoding_biotypes` in `.uns["utrcalling"]`, and their UTRs' `extension` in
+  the `.var`; the mapping summary gains `molecules_after_extension_stop`, the
+  molecules left where the extensions stop.
+
 ## [5.5.0] - 2026-12-07
 
 UMI error correction for bulk 5' libraries, `--umi-error-correction`. It is
