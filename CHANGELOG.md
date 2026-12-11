@@ -19,13 +19,14 @@ a new major version can change results or require changes to your command lines.
   counts every read end within N nt). The other end of each UTR stays, so UTR
   sizes keep their meaning; sites in the extensions are longer than the
   annotated UTR, marked in `.var["in_extension"]`, and numbered after the other
-  sites of their gene, so the annotated sites keep their names. `count`
-  decides where the extensions stop, over all the read mappings it is given.
+  sites of their gene, so the annotated sites keep their names. Extending
+  never loses a molecule that the annotated UTRs count. `count` decides where
+  the extensions stop, over all the read mappings it is given.
   Off by default: without it, every output is the same as before. On 23 bulk
   5' libraries (capped reads, `--extend-utrs 500`), 6% more molecules: 12,511
   5'UTRs reach a median of 32 nt upstream, and some recover most of their
   reads (Sod1 15,183 to 91,158 molecules; H2ac23, whose annotated 5'UTR is 2 nt
-  long, 25 to 64,671). In 3' 10x data, 8% more molecules, from 3' ends a median
+  long, 25 to 64,671). In 3' 10x data, 7% more molecules, from 3' ends a median
   of 7 nt past the annotated 3' ends; the 3' ends further out, which the stop
   leaves out, have a polyadenylation signal no more often than any stretch of
   the genome.

@@ -86,7 +86,7 @@ molecules it kept:
 | `reads` | Kept, each at a UTR size (`clamped_to_utr_end` of them placed at the UTR's end) |
 | `molecules` | Left after removing UMI duplicates (see `--dedup-strategy`) and UMI errors (`--umi-error-correction`), or the second mate of each fragment |
 | `molecules_after_merge` | After merging the samples (`-m intersection` keeps the UTRs all samples have) |
-| `molecules_after_extension_stop` | With `--extend-utrs`: within the UTR extensions where the read ends stop (protocols that place reads past a UTR's end at its end keep them all) |
+| `molecules_after_extension_stop` | With `--extend-utrs`: within the UTR extensions where the read ends stop (molecules with reads inside the annotated UTR stay, and protocols that place reads past a UTR's end at its end keep them all) |
 | `molecules_after_size_filter` | After removing UTR sizes below 2 (3' protocols) |
 | `molecules_in_cell_list` | In the cells of the annotation file (10x) |
 | `molecules_counted` | In the count matrix |

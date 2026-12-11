@@ -178,15 +178,23 @@ maps to the annotated UTRs, as before.
 - **What stops it.** An exon of another gene on the same strand (on either
   strand for protocols that count reads of both, such as `bulk_pe`), another
   UTR region (so regions never merge, and the annotated ones keep their names
-  and sizes), or the chromosome's end. The exons of the UTR's own gene do not
-  stop it: a non-coding isoform that starts further upstream shows that the
-  gene is transcribed there.
+  and sizes), or the chromosome's end. For 3' protocols it stops 1 nt earlier,
+  because utrcalling counts a read that ends 1 nt past a 3' end. For protocols
+  that count both strands, the extensions of convergent genes share the room
+  between their 3' ends, half each, so that no read counts twice. The exons of
+  the UTR's own gene do not stop it: a non-coding isoform that starts further
+  upstream shows that the gene is transcribed there.
 - **Where it stops.** Where the read ends stop continuing the UTR's end: from
   the annotated end outwards, as long as the next position with read ends,
   pooled over all the input files, is at most 20 nt away
   (`--extension-gap`). It takes in the sites that the annotation cuts through
   or just misses, and leaves out the scattered ends further out.
-  `--extension-gap none` counts every read end within N nt instead.
+  `--extension-gap none` counts every read end within N nt instead. A
+  molecule is never lost by extending: protocols that keep one molecule per
+  UMI in a UTR (`10x`, `smartseq`, `smart-seq_cap`, `standard_10x`...) count a
+  molecule whose chosen read lies past the stop by its reads inside the
+  annotated UTR, as without the extension, and protocols that place reads past
+  a UTR's end at its end (`bulk_pe`) place them at the stop.
 
 ```bash
 # Bulk 5' libraries: 5'UTRs reaching up to 500 nt upstream, where the 5' ends go
@@ -224,7 +232,8 @@ UTRs, but only 1.6% (5') and 3.2% (3') of the molecules in the extensions lay
 where they disagreed.
 `map-reads` maps the reads up to N nt past each UTR, and `count` decides where
 each extension stops, over all the read mappings it is given: give `count`
-all the samples at once.
+all the samples at once, and the protocol given to `map-reads`. `process
+concatenate` gives each UTR the furthest extension of the matrices it joins.
 
 Recommended for 5'- and 3'-end data (`bulk_5prime`, `smart-seq_cap`, `10x`,
 `5prime10x`): `--extend-utrs 500`. The read ends of full-length protocols
