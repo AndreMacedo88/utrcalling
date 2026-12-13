@@ -57,8 +57,7 @@ class PasScore(SiteScore):
             ends = self.pas_ends.get(str(utr))
             if ends is None or len(ends) == 0:
                 continue
-            distances = sizes[columns, np.newaxis] - ends[np.newaxis, :]
-            nearest = distances[np.arange(len(columns)), np.abs(distances).argmin(axis=1)]
+            nearest = sizes[columns] - ends[pca.nearest_motif(sizes[columns], ends)]
             hits[columns] = (nearest >= PAS_DISTANCES[0]) & (nearest <= PAS_DISTANCES[1])
         scored = var["utr_name"].astype(str).isin(self.pas_ends.keys()).to_numpy()
         return share_at_frequent_sites(

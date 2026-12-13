@@ -6,6 +6,20 @@ into sites: the columns of the count matrix. `run` calls the peaks itself;
 with `--raw-sizes` (`-r`) it also writes the raw sizes, whose peaks
 `call-peaks` calls again with other settings.
 
+Give `call-peaks` and bandwidth scoring the raw-size matrix with finite,
+nonnegative whole counts. Keep the unfiltered counts for inference. If
+you filter by group, a group with no molecules of a UTR provides no
+evidence for any of its sites. For tests between groups, prefer a pooled
+filter independent of the labels you plan to test.
+
+## Limits of fragment data
+
+For fragmented RNA, peak positions describe the distribution of aligned
+endpoints. Even uniform coverage can yield several prominent peaks. Check
+whether modes persist under downsampling and whether they match independent
+end-capture data from the same tissue and assembly. A wider bandwidth alone
+cannot establish that a mode is a physical transcript end.
+
 ## The kernel density estimate
 
 utrcalling's peak caller is a kernel density estimate (KDE). It spreads each
@@ -71,6 +85,14 @@ have it. Higher is better:
 | `pas` | 3' data (the default) | 10-30 nt after a polyadenylation signal, AATAAA (up to `--hamming` mismatches), in the genome |
 | `initiator` | 5' data (the default) | With C or T at -1 and A or G at +1, the start site, where RNA polymerase II starts most transcripts |
 | `known-sites` | Either | Within `--window` nt of the `--known-sites` of a database, such as PolyASite (3') or refTSS (5') |
+
+The PAS score and `qc pas-distance` both use the nearest hexamer end in
+transcript orientation, preferring the upstream match in a tie. Search
+is case-insensitive. Distance counts intervening bases, so a motif at
+bases 11–16 and a final aligned base at 26 give 9. A downstream match
+has a negative distance. Distances of 10 through 30 contribute to the
+score. The score is a motif enrichment check and depends on the selected
+genome and mismatch tolerance.
 
 ```bash
 # Gaussian and linear kernels, by the polyadenylation signal (3' data)

@@ -208,7 +208,7 @@ def _get_score_distances_per_utr_compact(
     distances_ = distances.to_numpy().flatten()
 
     total_umis = len(distances)
-    threshold = math.ceil(total_umis * FREQUENT_SITE_SHARE)
+    threshold = total_umis * FREQUENT_SITE_SHARE
     distances_bigger_ten = distances[distances.groupby(level=0).count() > threshold]
     in_range_of_pas = distances_bigger_ten.between(10, 30)
 
@@ -233,10 +233,9 @@ def _pas_table_per_utr_compact(
         return molecules, None, None
 
     sizes = var_sub.utr_size.to_numpy(dtype=np.int64)
-    distances = sizes[:, np.newaxis] - np.asarray(pas_end)[np.newaxis, :]
-    nearest = np.abs(distances).argmin(axis=1)
+    nearest = nearest_motif(sizes, np.asarray(pas_end))
     hexamers = [pas_seq[hexamer] for hexamer in nearest]
-    return molecules, hexamers, distances[np.arange(len(sizes)), nearest]
+    return molecules, hexamers, sizes - np.asarray(pas_end)[nearest]
 
 
 def _peak_stats_per_utr_compact(
@@ -458,6 +457,18 @@ def _build_compact_batches(
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def check_raw_counts(adata: ad.AnnData) -> None:
+    """Require raw, nonnegative, finite whole counts before reconstructing molecules."""
+    matrix = provenance.recorded(adata).get("matrix", "raw_sizes")
+    if matrix != "raw_sizes":
+        raise ValueError(
+            f"This matrix holds {matrix.replace('_', ' ')}: give the raw sizes of run -r."
+        )
+    data = adata.X.data if scipy.sparse.issparse(adata.X) else np.asarray(adata.X)
+    if not (np.isfinite(data).all() and (data >= 0).all() and np.equal(data, np.floor(data)).all()):
+        raise ValueError("Raw molecule counts must be finite nonnegative integers.")
 
 
 def peak_call_anndata_parallel(
@@ -689,8 +700,9 @@ def remove_peaks_below_count(
     # Each group's (row's) counts per UTR, and the share of them a site needs.
     utr_totals = pd.DataFrame(site_counts.T).groupby(utr_names, observed=True, sort=False).sum()
     utr_thresholds = np.maximum(utr_totals.to_numpy() * threshold, minimum_counts)
-    site_thresholds = utr_thresholds[utr_totals.index.get_indexer(utr_names)].T
-    bigger_than_threshold = (site_counts >= site_thresholds).any(axis=0)
+    utr_index = utr_totals.index.get_indexer(utr_names)
+    supported = utr_totals.to_numpy()[utr_index].T > 0
+    bigger_than_threshold = (supported & (site_counts >= utr_thresholds[utr_index].T)).any(axis=0)
 
     x_ = adata.X[:, bigger_than_threshold]
     var_ = adata.var[bigger_than_threshold]
@@ -1033,6 +1045,7 @@ def score_bandwidths(
             a score is not one, a score does not score this UTR end or lacks
             what it needs, or a matrix is at gene level or on another assembly.
     """
+    check_raw_counts(adata)
     utr_end = utr_end or provenance.recorded(adata).get("utr_end", "three_prime")
     if utr_end not in genome_.UTR_ENDS:
         raise ValueError(f"utr_end {utr_end!r}: expected three_prime or five_prime")
@@ -1176,13 +1189,13 @@ def _find_pas(
 
     Returns:
         A tuple ``(pas_end, pas_seq, strand)`` where *pas_end* is a list
-        of 0-based end positions, *pas_seq* the matched sequences, and
+        of exclusive end offsets, *pas_seq* the matched sequences, and
         *strand* the genomic strand.
     """
     seq_strand = var.strand.iloc[0]
     utr_seq = genome_.region_sequence(
         genome, var.chrom.iloc[0], int(var.start.iloc[0]), int(var.end.iloc[0]), seq_strand
-    )
+    ).upper()
 
     # Compile regex once before the search loop
     if hamming > 0:
@@ -1210,6 +1223,13 @@ def _find_pas(
     return (pas_end, pas_seq, seq_strand)
 
 
+def nearest_motif(sizes: npt.NDArray[Any], ends: npt.NDArray[Any]) -> npt.NDArray[np.intp]:
+    """Indices of the nearest sorted motif ends, preferring the upstream one in a tie."""
+    right = np.searchsorted(ends, sizes).clip(max=len(ends) - 1)
+    left = (right - 1).clip(min=0)
+    return np.where(np.abs(sizes - ends[left]) <= np.abs(sizes - ends[right]), left, right)
+
+
 def _calculate_umi_distance_to_pas(umi_utr_sizes: pd.Series, pas_end: list[int]) -> pd.Series:
     """Calculate the distance from each UMI to its nearest PAS hexamer.
 
@@ -1228,9 +1248,8 @@ def _calculate_umi_distance_to_pas(umi_utr_sizes: pd.Series, pas_end: list[int])
         A Series of signed distances, with the index of *umi_utr_sizes*.
     """
     sizes = umi_utr_sizes.to_numpy()
-    distances = sizes[:, np.newaxis] - np.asarray(pas_end)[np.newaxis, :]
-    nearest = np.abs(distances).argmin(axis=1)
-    return pd.Series(distances[np.arange(len(sizes)), nearest], index=umi_utr_sizes.index)
+    nearest = nearest_motif(sizes, np.asarray(pas_end))
+    return pd.Series(sizes - np.asarray(pas_end)[nearest], index=umi_utr_sizes.index)
 
 
 def _utr_sizes_vector_from_read_counts(

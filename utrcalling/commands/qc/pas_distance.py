@@ -36,9 +36,16 @@ def pas_distance(
         genome_path: Genome sequence (FASTA) of the annotation the UTRs come from.
         hamming: How many mismatches to AATAAA a hexamer may have.
     """
-    from utrcalling.core import helpers, storage
+    from utrcalling.core import genome, helpers, provenance, storage
     from utrcalling.core import peak_calling_anndata as pc
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
+    end = provenance.recorded(adata).get("utr_end", "three_prime")
+    if genome.positioned_utr_end(adata, end) != "three_prime":
+        raise ValueError("PAS distances require a 3' UTR matrix.")
+    names = genome.chromosome_names(genome_path, adata.var["chrom"].astype(str).unique())
+    adata.var["chrom"] = adata.var["chrom"].astype(str).map(names)
+    if adata.var["chrom"].isna().any():
+        raise ValueError("The genome lacks chromosomes present in the matrix.")
     table = pc.pas_distance_table(adata=adata, genome=genome_path, hamming=hamming, n_jobs=cores)
     storage.write_table(table, out_path)

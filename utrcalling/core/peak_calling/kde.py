@@ -113,7 +113,14 @@ def _density(
         The density, or its log for the Gaussian kernel.
     """
     if kernel == "gaussian":
-        kde = KernelDensity(kernel="gaussian", bandwidth=bandwidth).fit(sizes.reshape(-1, 1))
+        kde = KernelDensity(kernel="gaussian", bandwidth=bandwidth)
+        # Repeated positions have the same kernel contribution. For deep
+        # intervals, use the multiplicity at each position as its weight.
+        if len(sizes) > 16 * len(window):
+            positions, multiplicities = np.unique(sizes, return_counts=True)
+            kde.fit(positions.reshape(-1, 1), sample_weight=multiplicities)
+        else:
+            kde.fit(sizes.reshape(-1, 1))
         return kde.score_samples(window.reshape(-1, 1))
 
     counts = np.bincount(sizes - window[0], minlength=len(window))

@@ -179,8 +179,7 @@ def share_at_frequent_sites(
 ) -> pd.Series:
     """Per UTR, the share of its molecules at frequent sites that hit.
 
-    A site is frequent with more than 1% of its UTR's molecules (more than
-    ceil(1% of them)).
+    A site is frequent with more than 1% of its UTR's molecules.
 
     Args:
         utrs: Each site's UTR.
@@ -199,7 +198,7 @@ def share_at_frequent_sites(
         }
     )
     by_utr = table.groupby("utr", sort=False)["molecules"]
-    frequent = table["molecules"] > np.ceil(by_utr.transform("sum") * FREQUENT_SITE_SHARE)
+    frequent = table["molecules"] > (by_utr.transform("sum") * FREQUENT_SITE_SHARE)
     hit_molecules = table["molecules"].where(frequent & table["hit"], 0)
     shares = hit_molecules.groupby(table["utr"], sort=False).sum() / by_utr.sum()
     shares.index.name = "utr_name"

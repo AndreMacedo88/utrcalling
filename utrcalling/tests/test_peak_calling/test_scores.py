@@ -198,7 +198,7 @@ class TestInitiatorScore(InitiatorData):
     """For 5' data, settings score by the initiator (a pyrimidine-purine pair) at their peaks."""
 
     def test_the_share_of_molecules_at_initiators(self):
-        # P: 30 of 41 molecules (the site at 51 has 1, not more than 1%); M: all.
+        # P: 30 of 41 molecules (the site at 51 has no initiator); M: all.
         table = self._table([1])
         self.assertListEqual(table.columns.tolist(), ["initiator", "sites", "sites_per_utr"])
         self.assertAlmostEqual(table.initiator.iloc[0], (30 / 41 + 1) / 2)
@@ -281,10 +281,8 @@ class TestKnownSitesScore(InitiatorData):
         self.assertAlmostEqual(table["known-sites"].iloc[0], (30 / 41 + 1) / 2)
 
     def test_the_window(self):
-        # P's site at 151 lies 50 nt from the known site at 101.
-        self.assertAlmostEqual(
-            self._known_table([1], window=50)["known-sites"].iloc[0], (40 / 41 + 1) / 2
-        )
+        # Both 51 (1/41 > 1%) and 151 are 50 nt from 101.
+        self.assertAlmostEqual(self._known_table([1], window=50)["known-sites"].iloc[0], 1.0)
 
     def test_a_known_site_on_the_other_strand_does_not_count(self):
         self.known.write_text("chr1\t100\t101\ttss_p\t0\t-\nchr1\t249\t250\ttss_m\t0\t-\n")
@@ -366,7 +364,7 @@ class TestScoreClass(unittest.TestCase):
 
 class TestShareAtFrequentSites(unittest.TestCase):
     def test_shares(self):
-        # A: 151 molecules; sites with more than ceil(1.51) = 2 are frequent.
+        # A: 151 molecules; sites with more than 1.51 are frequent.
         shares = scores.share_at_frequent_sites(
             utrs=["A", "A", "A", "B", "C"],
             molecules=[100, 2, 49, 0, 5],
@@ -374,7 +372,7 @@ class TestShareAtFrequentSites(unittest.TestCase):
         )
         self.assertEqual(shares.index.name, "utr_name")
         self.assertListEqual(shares.index.tolist(), ["A", "B", "C"])
-        self.assertEqual(shares["A"], 100 / 151)
+        self.assertEqual(shares["A"], 102 / 151)
         self.assertTrue(np.isnan(shares["B"]))  # no molecules: no score
         self.assertEqual(shares["C"], 1)
 

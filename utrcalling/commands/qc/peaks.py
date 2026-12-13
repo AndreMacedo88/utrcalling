@@ -57,15 +57,11 @@ def peaks(
             stability (column stability); 0 for none.
         seed: Seed of the random draws: the same seed gives the same table.
     """
-    from utrcalling.core import helpers, provenance, storage
+    from utrcalling.core import helpers, storage
     from utrcalling.core import peak_calling_anndata as pc
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
-    matrix = provenance.recorded(adata).get("matrix", "raw_sizes")
-    if matrix != "raw_sizes":
-        raise ValueError(
-            f"This matrix holds {matrix.replace('_', ' ')}: give the raw sizes of run -r."
-        )
+    pc.check_raw_counts(adata)
     table = pc.peak_table(
         adata,
         bandwidth=bandwidth,

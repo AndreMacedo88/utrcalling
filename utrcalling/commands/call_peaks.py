@@ -68,6 +68,7 @@ def call_peaks(
     from utrcalling.core.peak_calling.settings import OPTIMIZE, setting_label
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
+    pc.check_raw_counts(adata)
     adata = adata[:, adata.var.sort_values(by=["utr_name", "utr_size"], ascending=True).index]
     out_path = out_path.split(".h5ad")[0]
     choice: dict[str, Any] = {}
