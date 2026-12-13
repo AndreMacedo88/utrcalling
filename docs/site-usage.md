@@ -92,6 +92,13 @@ or a cell type: no, it varies among the cells of each sample.
   per-sample bins of the variable (`process pseudobulk --by sample --bins
   pseudotime:3`), which treats samples as replicates.
 
+Treat small-sample chi-squared results as screening statistics. In a null
+simulation with six independent samples per condition, 50 molecules per
+sample and two sites with Beta(5, 5) shares, 185 of 2,000 raw p-values fell
+below 0.05. Larger panels and other depths can behave differently. For a
+small randomized study use an exchangeable permutation design, and check
+the number of distinct assignments before interpreting adjusted p-values.
+
 The tests answer different questions, and agreeing results mean more than
 one small p-value:
 
@@ -100,7 +107,7 @@ one small p-value:
 | Likelihood ratio, chi-squared | cells or samples | the site proportions depend on the tested variables, given the others | screening and ranking UTRs; it is fast | independent units given the model; enough units per parameter |
 | `--permute`, within replicates | cells | the proportions follow the variable within samples, without assuming how units vary around the model | checking the chi-squared p-values of cells, whose spread the model may misjudge | the other variables of the model the same within each replicate (such as the sample itself), or the p-value is approximate |
 | Likelihood ratio on samples, or `--engine drimseq` | samples, or samples x bins | the change repeats across samples | variables that are the same within samples; checking a trend found in cells | about 5 units per free parameter or more |
-| `--permute`, between replicates | samples (or cells, moved by sample) | as above, without the chi-squared approximation | few samples; paired designs with `--strata` | samples exchangeable within strata; enough samples for small p-values (4 samples of two conditions give 6 swaps: a p-value of 1/6 at best) |
+| `--permute`, between replicates | samples (or cells, moved by sample) | as above, without the chi-squared approximation | few samples; paired designs with `--strata` | samples exchangeable within strata; enough samples for small p-values (two samples per condition give six swaps and the two equivalent group labelings tie, so a simple two-group likelihood ratio gives at best 2/6) |
 
 ### Paired and blocked designs
 
@@ -235,6 +242,8 @@ with two or more sites:
 | `gene_name` | the UTR's gene |
 | `n_sites`, `n_units`, `total_counts` | sites with molecules, units with molecules, molecules |
 | `status` | `ok`; `not_converged` (the fit did not settle, often because a site has no molecules in part of the data: the p-value is less sure, left out of the adjustment, and not permuted); `optimization_failed`; or why it was not tested: `single_site`, `too_few_units`, `too_few_counts`, `not_identifiable` (the UTR's units cannot tell the models apart, such as all in one condition), `not_tested` (DRIMSeq could not test it) |
+| `permutation_status` | `fit_failed` with a missing permutation p-value if any refit is unreliable, otherwise `ok` |
+| `effect_status` | `not_estimable` if the retained units do not support the requested fitted predictions. The omnibus test can still be valid for the remaining groups. |
 | `statistic`, `df`, `p_value` | the likelihood ratio, its degrees of freedom, the chi-squared p-value |
 | `p_adjusted` | Benjamini-Hochberg adjusted, over the UTRs with status `ok`; use this list of UTRs, all tested ones, as the background of enrichment analyses |
 | `precision`, `precision_target` | the precision of the fit (how closely units follow the model: the dispersion is 1 / (1 + precision)) and the value it was shrunk toward |

@@ -268,7 +268,10 @@ class Design:
         """
         units = self.data.iloc[rows]
         stacked = pd.concat(
-            [_with_value(units, contrast.variable, point) for point in contrast.points],
+            [
+                _with_value(units, contrast.variable, point, contrast.kind == "numeric")
+                for point in contrast.points
+            ],
             ignore_index=True,
         )
         matrix = self.evaluate_full(stacked)
@@ -282,14 +285,16 @@ def _levels(values: pd.Series) -> list[Any]:
     return sorted(values.unique())
 
 
-def _with_value(units: pd.DataFrame, column: str, value: object) -> pd.DataFrame:
+def _with_value(units: pd.DataFrame, column: str, value: object, numeric: bool) -> pd.DataFrame:
     """*units*, with *column* set to *value* in every row (keeping its categories)."""
     changed = units.copy()
     original = units[column]
     if isinstance(original.dtype, pd.CategoricalDtype):
         changed[column] = pd.Categorical([value] * len(units), categories=original.cat.categories)
     else:
-        changed[column] = pd.Series([value] * len(units), index=units.index, dtype=original.dtype)
+        changed[column] = pd.Series(
+            [value] * len(units), index=units.index, dtype=float if numeric else original.dtype
+        )
     return changed
 
 

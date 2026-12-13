@@ -117,10 +117,6 @@ def _likelihood_ratio(
     counts: dirmult.Counts,
     target: float,
     strength: float,
-    *,
-    start: npt.NDArray[np.float64] | None = None,
-    start_precision: float | None = None,
-    null_start: npt.NDArray[np.float64] | None = None,
 ) -> tuple[dirmult.Fit, dirmult.Fit]:
     """Fit the full model (with its precision) and the reduced one at that precision.
 
@@ -128,17 +124,14 @@ def _likelihood_ratio(
     happen, the full model is fitted again from the reduced fit, which it
     contains: it then fits at least as well.
     """
-    initial_precision = start_precision if start_precision is not None else target
     full_fit = dirmult.fit(
         full,
         counts,
-        start=start,
-        start_precision=initial_precision if np.isfinite(initial_precision) else 10.0,
+        start_precision=target if np.isfinite(target) else 10.0,
         target=target if np.isfinite(target) else None,
         strength=strength,
     )
-    if null_start is None:
-        null_start = _project(reduced, full @ full_fit.beta)
+    null_start = _project(reduced, full @ full_fit.beta)
     null_fit = dirmult.fit(reduced, counts, precision=full_fit.precision, start=null_start)
     if full_fit.log_likelihood < null_fit.log_likelihood - dirmult.LIKELIHOOD_TOLERANCE:
         refit = dirmult.fit(
@@ -187,7 +180,7 @@ def _test_utr(job: _Job, shared: _Shared) -> dict[str, Any]:
         # The statistic of a fit that did not settle is unsure: no permutations.
         if shared.scheme is not None and converged:
             result |= _permute(
-                job, shared, shared.scheme, counts, null_fit, reduced, statistic, strength
+                job, shared, shared.scheme, counts, full, reduced, statistic, strength
             )
 
     fitted = dirmult.proportions(full_fit.beta, full)
@@ -197,8 +190,19 @@ def _test_utr(job: _Job, shared: _Shared) -> dict[str, Any]:
         "min_variance_ratio": float(np.nanmin(ratios)) if np.isfinite(ratios).any() else np.nan,
     }
     if shared.contrast is not None:
-        at_points = design.at_points(job.rows, shared.contrast)[:, :, full_columns]
-        gene, sites = effects.effect_sizes(full_fit.beta, at_points, job.ranks, shared.contrast)
+        points = design.at_points(job.rows, shared.contrast)
+        # With missing groups, a reduced set of columns can fit the observed
+        # rows but cannot identify every requested prediction.
+        supported = len(full_columns) == points.shape[-1] or designs.matrix_rank(
+            np.vstack((design.full[job.rows], points.reshape(-1, points.shape[-1])))
+        ) == len(full_columns)
+        gene, sites = effects.effect_sizes(
+            full_fit.beta, points[:, :, full_columns], job.ranks, shared.contrast
+        )
+        result["effect_status"] = "ok" if supported else "not_estimable"
+        if not supported:
+            gene = dict.fromkeys(gene, float("nan"))
+            sites = {key: np.full_like(value, np.nan) for key, value in sites.items()}
         result |= gene
         result["sites"] = sites
         if job.shares is not None and job.shares_rows is not None:
@@ -215,7 +219,7 @@ def _permute(
     shared: _Shared,
     scheme: permutation.Scheme,
     counts: dirmult.Counts,
-    null_fit: dirmult.Fit,
+    original: npt.NDArray[np.float64],
     reduced: npt.NDArray[np.float64],
     observed: float,
     strength: float,
@@ -224,7 +228,7 @@ def _permute(
     design = shared.design
     units = design.data.iloc[job.rows]
     tested = units[list(scheme.variables)]
-    null_linear = reduced @ null_fit.beta
+    failed = False
 
     def statistic(sources: npt.NDArray[np.intp]) -> float:
         permuted = units.copy()
@@ -232,24 +236,29 @@ def _permute(
             permuted[variable] = tested[variable].iloc[sources].to_numpy()
         matrix = design.evaluate_full(permuted)
         full = matrix[:, designs.independent_columns(matrix)]
-        full_fit, permuted_null = _likelihood_ratio(
-            full,
-            reduced,
-            counts,
-            job.target,
-            strength,
-            start=_project(full, null_linear),
-            start_precision=null_fit.precision,
-            null_start=null_fit.beta,
-        )
-        return max(2 * (full_fit.log_likelihood - permuted_null.log_likelihood), 0.0)
+        # The identity and a swap of the two group names span exactly the
+        # observed model. Reuse its statistic, including any numerical error.
+        if (
+            full.shape == original.shape
+            and designs.matrix_rank(np.column_stack((original, full))) == original.shape[1]
+        ):
+            return observed
+        full_fit, permuted_null = _likelihood_ratio(full, reduced, counts, job.target, strength)
+        gap = full_fit.log_likelihood - permuted_null.log_likelihood
+        if not (
+            full_fit.converged and permuted_null.converged and gap >= -dirmult.LIKELIHOOD_TOLERANCE
+        ):
+            nonlocal failed
+            failed = True
+        return max(2 * gap, 0.0)
 
     rng = np.random.default_rng([shared.seed, job.position])
     found = permutation.permutation_test(
         statistic, observed, scheme, job.rows, design.data, rng, shared.stages
     )
     return {
-        "permutation_p_value": found.p_value,
+        "permutation_p_value": np.nan if failed else found.p_value,
+        "permutation_status": "fit_failed" if failed else "ok",
         "permutations": found.permutations,
         "permutation_exact": found.exact,
     }
@@ -714,6 +723,8 @@ GENE_COLUMNS = (
     "permutation_p_value",
     "permutations",
     "permutation_exact",
+    "permutation_status",
+    "effect_status",
     "length_index_from",
     "length_index_to",
     "delta_length_index",

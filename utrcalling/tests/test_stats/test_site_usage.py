@@ -420,3 +420,68 @@ class TestDrimseqEngine(unittest.TestCase):
         self.assertLess(genes.loc["UTR0", "p_value"], 1e-3)
         self.assertTrue((genes["status"] == "ok").all())
         self.assertTrue((genes["precision"] > 0).all())
+
+
+class TestIndependentSamples(unittest.TestCase):
+    def panel(self):
+        import anndata as ad
+
+        x = np.array([42, 43, 42, 46, 42, 9, 11, 3, 7, 5])
+        return ad.AnnData(
+            scipy.sparse.csr_matrix(np.column_stack((x, 50 - x))),
+            obs=pd.DataFrame({"condition": ["A"] * 5 + ["B"] * 5}, index=list("abcdefghij")),
+            var=pd.DataFrame({"utr_name": ["G", "G"], "utr_size": [100, 300]}, index=["P", "D"]),
+        )
+
+    def test_exact_likelihood_ratio_counts_both_extreme_assignments(self):
+        data = self.panel()
+        result = su.site_usage(data, "~ condition", permute=True, n_jobs=1).genes.loc["G"]
+        self.assertEqual(result.permutation_status, "ok")
+        self.assertTrue(result.permutation_exact)
+        self.assertEqual(result.permutations, 252)
+        self.assertAlmostEqual(result.permutation_p_value, 2 / 252)
+        self.assertAlmostEqual(result.permutation_p_adjusted, 2 / 252)
+
+    def test_failed_refit_withholds_permutation_only(self):
+        real = su._likelihood_ratio
+
+        def refit(*args):
+            full, null = real(*args)
+            if refit.seen:
+                full = dirmult.Fit(full.beta, full.precision, full.log_likelihood, False)
+            refit.seen = True
+            return full, null
+
+        refit.seen = False
+        with mock.patch.object(su, "_likelihood_ratio", side_effect=refit):
+            row = su.site_usage(
+                self.panel(), "~ condition", permute=True, permutations=(2,), n_jobs=1
+            ).genes.loc["G"]
+        self.assertEqual(row.status, "ok")
+        self.assertEqual(row.permutation_status, "fit_failed")
+        self.assertTrue(np.isnan(row.permutation_p_value))
+        self.assertTrue(np.isnan(row.permutation_p_adjusted))
+
+    def test_integer_age_interpolates(self):
+        data = self.panel()
+        for dtype in (float, int, "Int64"):
+            data.obs["age"] = pd.array(np.arange(10), dtype=dtype)
+            result = su.site_usage(data, "~ age", n_jobs=1)
+            self.assertEqual(result.genes.loc["G", "effect_status"], "ok")
+            self.assertGreater(result.genes.loc["G", "delta_length_index"], 0.5)
+            self.assertAlmostEqual(result.settings["contrast"]["from"], 0.9)
+
+    def test_missing_group_has_no_fitted_effect(self):
+        data = self.panel()
+        data.obs["condition"] = ["A"] * 4 + ["B"] * 5 + ["C"]
+        data.X.data[-2:] = 0
+        result = su.site_usage(data, "~ condition", min_units=8, n_jobs=1)
+        row = result.genes.loc["G"]
+        self.assertEqual(row.status, "ok")
+        self.assertEqual(row.df, 1)
+        self.assertEqual(row.effect_status, "not_estimable")
+        self.assertTrue(np.isnan(row.delta_length_index))
+        self.assertTrue(result.sites.delta_proportion.isna().all())
+        result = su.site_usage(data, "~ condition", contrast=("B", "A"), min_units=8, n_jobs=1)
+        self.assertEqual(result.genes.loc["G", "effect_status"], "ok")
+        self.assertGreater(result.genes.loc["G", "delta_length_index"], 0.4)
