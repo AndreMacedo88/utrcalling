@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse
 
-from utrcalling.core import utr_extension
+from utrcalling.core import provenance, utr_extension
 
 
 def site_names(
@@ -246,6 +246,38 @@ def concatenate_adata(
     Returns:
         A single concatenated AnnData with sparse ``.X``.
     """
+    records = [provenance.recorded(adata) for adata in adata_list]
+    for field in ("matrix", "utr_end", "summarization_level", "genome", "protocol_platform"):
+        if len({record.get(field) for record in records}) > 1:
+            raise ValueError(f"Incompatible {field} across matrices.")
+    if not pd.Index(np.concatenate([adata.obs_names for adata in adata_list])).is_unique:
+        raise ValueError(
+            "Observation IDs must be unique across matrices. Include the library in each ID."
+        )
+    # Check origins before equal names and sizes are allowed to merge.
+    rows = pd.concat(
+        [adata.var.drop_duplicates("utr_name") for adata in adata_list], ignore_index=True
+    )
+    if {"start", "end", "strand", "chrom"}.issubset(rows.columns):
+        if "extension" in rows:
+            extension = rows["extension"].fillna(0).astype(np.int64)
+            lower = (rows["strand"] == "+") == (records[0].get("utr_end") == "five_prime")
+            rows["start"] += np.where(lower, extension, 0)
+            rows["end"] -= np.where(lower, 0, extension)
+        if (
+            (
+                rows.groupby("utr_name", observed=True)[
+                    ["chrom", "strand", "start", "end"]
+                ].nunique(dropna=False)
+                > 1
+            )
+            .any()
+            .any()
+        ):
+            raise ValueError(
+                "Incompatible reference coordinates for the same UTR. Count together on one reference."
+            )
+
     # Build lightweight AnnData wrappers with canonical var_names
     # (utr_name|utr_size) and sparse X to avoid densifying the matrix.
     prepared = []
@@ -275,7 +307,7 @@ def concatenate_adata(
     all_var = pd.concat(var_dfs, axis=0).drop(columns=["utr_size", "in_extension"], errors="ignore")
     del var_dfs
     if "extension" in all_var.columns:
-        all_var = _extensions_of_all(all_var)
+        all_var = _extensions_of_all(all_var, records[0].get("utr_end") == "five_prime")
     # One row per UTR: where matrices disagree on a UTR's columns (such as a
     # bandwidth that a rule set from each run's molecules), the first's.
     all_var = all_var.drop_duplicates(subset="utr_name")
@@ -298,7 +330,7 @@ def concatenate_adata(
     return adata_concat
 
 
-def _extensions_of_all(var: pd.DataFrame) -> pd.DataFrame:
+def _extensions_of_all(var: pd.DataFrame, five_prime: bool) -> pd.DataFrame:
     """One extent per UTR for matrices whose UTRs reached past their ends by different lengths.
 
     Where an extension stops depends on the samples counted together (see
@@ -308,6 +340,13 @@ def _extensions_of_all(var: pd.DataFrame) -> pd.DataFrame:
     """
     var = var.copy()
     var["extension"] = var["extension"].fillna(0).astype(np.int64)
+    if "annotated_max_size" in var:
+        var["annotated_max_size"] = (
+            var.groupby("utr_name", observed=True)["annotated_max_size"]
+            .transform("max")
+            .fillna(var["end"] - var["start"] - var["extension"] + int(five_prime))
+            .astype(np.int64)
+        )
     furthest = var.groupby("utr_name", sort=False).agg(
         start=("start", "min"), end=("end", "max"), extension=("extension", "max")
     )

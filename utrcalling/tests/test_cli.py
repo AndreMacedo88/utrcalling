@@ -851,6 +851,7 @@ class TestConcatenateRecord(unittest.TestCase):
                 obs=pd.DataFrame(index=[f"{name}_1", f"{name}_2"]),
                 var=var,
             )
+            provenance.record(adata, matrix="raw_sizes")
             if name == "with":
                 summary = qc.mapping_summary(["a.bam"], [{"molecules": 2}], {})
                 with mock.patch.object(sys, "argv", ["utrcalling", "run"]):
