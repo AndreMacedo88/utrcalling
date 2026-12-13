@@ -71,12 +71,16 @@ def _process_utr_group_batch(
         peak_names: list[str] = []
         peak_sizes: list[int] = []
 
-        for peak_val in np.unique(peaks):
-            mask = peaks == peak_val
-            obs_in_peak = obs_idx_sorted[mask]
-            obs_unique, counts = np.unique(obs_in_peak, return_counts=True)
-            rows_list.append(obs_unique.astype(np.int32, copy=False))
-            data_list.append(counts.astype(np.int32))
+        # Pack two 32-bit coordinates in an int64, then count each pair once.
+        # Sorting by site first keeps the sparse column and row order stable.
+        keys = (peaks.astype(np.int64) << 32) | obs_idx_sorted.astype(np.int64)
+        pairs, counts = np.unique(keys, return_counts=True)
+        peak_values, starts = np.unique(pairs >> 32, return_index=True)
+        for peak_val, start, stop in zip(
+            peak_values, starts, np.append(starts, len(pairs))[1:], strict=True
+        ):
+            rows_list.append(pairs[start:stop].astype(np.int32))
+            data_list.append(counts[start:stop].astype(np.int32))
             peak_names.append(f"{utr_name}-{int(peak_val)}")
             peak_sizes.append(int(peak_val))
 

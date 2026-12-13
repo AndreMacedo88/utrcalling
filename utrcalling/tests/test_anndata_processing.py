@@ -690,3 +690,26 @@ class TestPseudobulk(unittest.TestCase):
             ap.pseudobulk(self.cells, by=["sample"], bins={"pseudotime": 0})
         with self.assertRaisesRegex(ValueError, "the largest has 3"):
             ap.pseudobulk(self.cells, by=["sample"], min_cells=4)
+
+
+class TestSparseSummaries(unittest.TestCase):
+    def test_pseudobulk_with_unnamed_index(self):
+        sites = pd.DataFrame({"utr_name": ["G", "G"], "utr_size": [50, 100]}, index=["P", "D"])
+        counts = ad.AnnData(
+            scipy.sparse.csr_matrix([[2, 1], [1, 1]]),
+            obs=pd.DataFrame({"sample": ["a", "a"]}, index=["x", "y"]),
+            var=sites,
+        )
+        bulk = ap.pseudobulk(counts, by=["sample"], min_cells=1)
+        original = bulk.var.copy()
+        means = ap.compute_utr_size_means(bulk)
+        self.assertEqual(means.X[0, 0], 70)
+        pd.testing.assert_frame_equal(original, bulk.var)
+        self.assertEqual(means.obs_names.tolist(), bulk.obs_names.tolist())
+
+    def test_blocks_and_empty_counts(self):
+        self.assertEqual(ap._row_blocks(3, 600000), [slice(0, 1), slice(1, 2), slice(2, 3)])
+        data = _make_multi_site_adata()
+        data.X = scipy.sparse.csr_matrix(data.shape)
+        self.assertEqual(ap.counts_to_percentages(data, "utr_name").X.nnz, 0)
+        self.assertTrue(np.isnan(ap.compute_utr_size_means(data).X).all())

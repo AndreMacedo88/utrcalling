@@ -165,10 +165,9 @@ def counts_to_percentages(adata: anndata.AnnData, utr_name_column: str) -> annda
     is_sparse = scipy.sparse.issparse(adata.X)
     X = adata.X if is_sparse else scipy.sparse.csr_matrix(adata.X)
 
-    row_sums_per_utr = (X @ aggregator).toarray()
-
+    totals = scipy.sparse.csr_matrix(X @ aggregator)
     coo = X.tocoo(copy=False)
-    denom = row_sums_per_utr[coo.row, utr_codes[coo.col]]
+    denom = np.asarray(totals[coo.row, utr_codes[coo.col]]).ravel() if coo.nnz else np.empty(0)
     new_data = np.divide(
         coo.data.astype(np.float64),
         denom,
@@ -201,36 +200,33 @@ def compute_utr_size_means(
         A new AnnData where each value is the mean UTR size for that
         observation/UTR pair.
     """
-    obs_index_name = adata.obs.index.name
-    adata.var = adata.var.set_index(utr_name_column)
-
-    var_new = adata.var[~adata.var.index.duplicated(keep="first")].drop(
-        columns=["utr_size", "in_extension"], errors="ignore"
+    names = adata.var[utr_name_column].astype(str)
+    codes, groups = pd.factorize(names, sort=True)
+    metadata = adata.var.drop(columns=["utr_size", "in_extension"], errors="ignore").set_index(
+        utr_name_column
     )
-
-    # Not adata.to_df(): anndata 0.14 makes sparse columns, and fails on the
-    # repeated UTR names of the columns.
-    X = adata.X.toarray() if scipy.sparse.issparse(adata.X) else np.asarray(adata.X)
-    df = pd.DataFrame(X, index=adata.obs_names, columns=adata.var_names)
-    df_mult = df.mul(adata.var["utr_size"])
-
-    df = (
-        pd.melt(df, ignore_index=False)
-        .groupby([obs_index_name, utr_name_column], observed=True)
-        .sum()
+    metadata.index = metadata.index.astype(str)
+    metadata = metadata[~metadata.index.duplicated()].reindex(groups)
+    metadata.index.name = utr_name_column
+    cols = np.arange(adata.n_vars)
+    shape = (adata.n_vars, len(groups))
+    unit = scipy.sparse.csr_matrix((np.ones(len(cols)), (cols, codes)), shape=shape)
+    weights = scipy.sparse.csr_matrix(
+        (adata.var["utr_size"].to_numpy(float), (cols, codes)), shape=shape
     )
-    df_mult_sum = (
-        pd.melt(df_mult, ignore_index=False)
-        .groupby([obs_index_name, utr_name_column], observed=True)
-        .sum()
-    )
+    counts = scipy.sparse.csr_matrix(adata.X)
+    means = np.full((adata.n_obs, len(groups)), np.nan)
+    for rows in _row_blocks(*means.shape):
+        block = counts[rows]
+        totals = (block @ unit).toarray()
+        np.divide((block @ weights).toarray(), totals, out=means[rows], where=totals > 0)
+    return anndata.AnnData(means, obs=adata.obs.copy(), var=metadata)
 
-    df = (df_mult_sum / df).reset_index()
-    df = df.pivot(index=obs_index_name, columns=utr_name_column)["value"].reindex(adata.obs.index)
 
-    # pivot sorts the UTRs: put their annotations in the same order
-    adata = anndata.AnnData(df, obs=adata.obs, var=var_new.reindex(df.columns))
-    return adata
+def _row_blocks(rows: int, columns: int) -> list[slice]:
+    """Bound each temporary array to about a million values or one row."""
+    step = max(1, 1_000_000 // max(1, columns))
+    return [slice(i, i + step) for i in range(0, rows, step)]
 
 
 def concatenate_adata(
@@ -464,29 +460,32 @@ def length_index(
     )
     ranked = scipy.sparse.csr_matrix((ranks[multi_site], (columns, codes)), shape=(n_sites, n_utrs))
 
-    totals = (counts @ aggregator).toarray()
-    measured = totals > 0
-    with np.errstate(invalid="ignore", divide="ignore"):
-        index = np.where(measured, (counts @ ranked).toarray() / totals, np.nan)
-    entries = counts.tocoo()
-    shares = entries.data / totals[entries.row, codes[entries.col]]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        terms = np.where(shares > 0, -shares * np.log(shares), 0.0)
-    entropy_sums = scipy.sparse.csr_matrix((terms, (entries.row, entries.col)), shape=counts.shape)
-    entropy = (entropy_sums @ aggregator).toarray() / np.log(utrs["sites"].to_numpy(float))
-    entropy = np.where(measured, entropy, np.nan)
+    index = np.full((adata.n_obs, n_utrs), np.nan, dtype=np.float32)
+    entropy = np.full_like(index, np.nan)
+    normalizer = np.log(utrs["sites"].to_numpy(float))
+    for rows in _row_blocks(*index.shape):
+        block = counts[rows]
+        totals = (block @ aggregator).toarray()
+        measured = totals > 0
+        np.divide((block @ ranked).toarray(), totals, out=index[rows], where=measured)
+        entries = block.tocoo()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            shares = entries.data / totals[entries.row, codes[entries.col]]
+            terms = np.where(shares > 0, -shares * np.log(shares), 0.0)
+        sums = scipy.sparse.csr_matrix((terms, (entries.row, entries.col)), shape=block.shape)
+        np.divide((sums @ aggregator).toarray(), normalizer, out=entropy[rows], where=measured)
 
     obs = adata.obs.copy()
-    utrs_measured = measured.sum(axis=1)
+    utrs_measured = np.count_nonzero(~np.isnan(index), axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
-        obs["length_index"] = np.nansum(index, axis=1) / utrs_measured
-        obs["entropy"] = np.nansum(entropy, axis=1) / utrs_measured
+        obs["length_index"] = np.nansum(index, axis=1, dtype=float) / utrs_measured
+        obs["entropy"] = np.nansum(entropy, axis=1, dtype=float) / utrs_measured
     obs["utrs_measured"] = utrs_measured
     return anndata.AnnData(
-        X=index.astype(np.float32),
+        X=index,
         obs=obs,
         var=utrs,
-        layers={"entropy": entropy.astype(np.float32)},
+        layers={"entropy": entropy},
     )
 
 
