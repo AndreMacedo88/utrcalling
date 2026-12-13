@@ -286,7 +286,11 @@ def _check_matrix(adata: anndata.AnnData) -> scipy.sparse.csc_matrix:
         )
     counts = scipy.sparse.csc_matrix(adata.X)
     values = counts.data
-    if values.size and ((values < 0).any() or not np.allclose(values, np.round(values))):
+    if values.size and (
+        not np.isfinite(values).all()
+        or (values < 0).any()
+        or not np.equal(values, np.floor(values)).all()
+    ):
         raise ValueError(
             "The matrix holds values that are not counts (negative or fractional): test "
             "the molecule counts of sites, not normalised values."
@@ -594,6 +598,11 @@ def site_usage(
         f"Testing {len(jobs)} of {len(utrs)} multi-site UTRs on {len(design.data)} units "
         f"({design.full_formula} against {design.reduced_formula})"
     )
+    if engine == "dirmult" and any(len(job.rows) < 20 for job in jobs):
+        module_logger().warning(
+            "Some UTRs have fewer than 20 measured units. Small-sample chi-squared p-values can be too small. "
+            "Use independent samples and check permutation results where labels are exchangeable."
+        )
     graph = None if smooth_graph is None else ap.neighbour_graph(adata, smooth_graph)
     if graph is not None and chosen is not None:
         smoothed = ap.smooth_counts(scipy.sparse.csr_matrix(adata.X), graph, smooth_rounds)
