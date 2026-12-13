@@ -22,7 +22,7 @@ import pysam
 # QOL tools
 from tqdm import tqdm as std_tqdm
 
-from utrcalling.core import helpers, umi_correction
+from utrcalling.core import barcode_filtering, helpers, umi_correction
 from utrcalling.core.helpers import (
     JOBLIB_DEFAULT_BACKEND,
     ensure_mapped_reads_dtypes,
@@ -30,8 +30,8 @@ from utrcalling.core.helpers import (
 
 # general tools
 from utrcalling.core.module_log import module_logger
-from utrcalling.core.protocol import Protocol
-from utrcalling.core.utr_extension import ANNOTATED_SIZE
+from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolTruseq
+from utrcalling.core.utr_extension import ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED
 
 if TYPE_CHECKING:
     from pysam.libcalignedsegment import TagValue
@@ -50,6 +50,9 @@ MAPPING_STEPS = (
     "not_proper_pair",
     "duplicate_flag",
     "secondary",
+    "supplementary",
+    "failed_qc",
+    "ambiguous_fragments",
     "wrong_strand",
     "no_aligned_bases",
     "outside_utr",
@@ -121,6 +124,8 @@ class _IntervalData:
         "end",
         "end_d",
         "extended",
+        "left_limit",
+        "right_limit",
         "start",
         "start_d",
         "strand",
@@ -141,6 +146,8 @@ class _IntervalData:
         self.strand = strand
         self.annotated_size = annotated_size
         self.extended = extended
+        self.left_limit = start
+        self.right_limit = end
         # Directional start/end convention:
         # '+' strand: start_d = start, end_d = end
         # '-' strand: start_d = end - 1, end_d = start - 1
@@ -202,6 +209,43 @@ class _UmiReads:
 # ---------------------------------------------------------------------------
 
 
+def _fragment_limits(intervals: Sequence[_IntervalData]) -> None:
+    """Bound the span in which a fragment cannot touch another target.
+
+    Compute this once over all targets, before partitioning workers. Most
+    fragments need no cross-worker identity and can be forgotten locally.
+    """
+    by_chrom: dict[str, list[_IntervalData]] = {}
+    for region in intervals:
+        by_chrom.setdefault(region.chrom, []).append(region)
+    for targets in by_chrom.values():
+        targets.sort(key=lambda iv: iv.start)
+        highest_end = 0
+        for position, region in enumerate(targets):
+            region.left_limit = highest_end
+            highest_end = max(highest_end, region.end)
+            region.right_limit = (
+                targets[position + 1].start if position + 1 < len(targets) else 2**63 - 1
+            )
+
+
+class _Evidence:
+    """Sparse per-row evidence needed after mapping, including across worker batches."""
+
+    def __init__(self) -> None:
+        self.candidates: dict[int, bytes] = {}
+        self.fragments: dict[int, str] = {}
+        self.overlap: dict[int, int] = {}
+        self.clipped: set[int] = set()
+
+    def extend(self, other: _Evidence, offset: int) -> None:
+        """Shift the local row numbers of a worker into the combined table."""
+        self.candidates.update((row + offset, value) for row, value in other.candidates.items())
+        self.fragments.update((row + offset, value) for row, value in other.fragments.items())
+        self.overlap.update((row + offset, value) for row, value in other.overlap.items())
+        self.clipped.update(row + offset for row in other.clipped)
+
+
 def _process_interval_batch(
     bam_path: str,
     interval_batch: list[tuple[str, _IntervalData]],
@@ -209,7 +253,9 @@ def _process_interval_batch(
     read: str,
     batch_idx: str | None,
     show_progress: bool = False,
-) -> tuple[list[str], list[str], list[int], dict[str, int], _UmiReads | None, list[int] | None]:
+) -> tuple[
+    list[str], list[str], list[int], dict[str, int], _UmiReads | None, list[int] | None, _Evidence
+]:
     """Process a batch of UTR intervals from a BAM file.
 
     Each call opens its own pysam file handle so the function is safe for
@@ -225,7 +271,7 @@ def _process_interval_batch(
 
     Returns:
         A tuple of (utr_names, observation_ids, utr_sizes, mapping_stats,
-        umi_reads, annotated_sizes), where mapping_stats counts the alignments
+        umi_reads, annotated_sizes, evidence), where mapping_stats counts the alignments
         at each of MAPPING_STEPS. With the protocol's UMI error correction, the
         rows are the distinct UMIs of each 5' end, whose reads umi_reads holds
         (None without it), and their molecules are counted before the
@@ -247,12 +293,19 @@ def _process_interval_batch(
         excluded_flags = 0x100 | 0x400 | 0x4  # secondary + duplicate + unmapped
 
     mapping_stats = dict.fromkeys(MAPPING_STEPS, 0)
+    evidence = _Evidence()
+    paired_library = isinstance(protocol, ProtocolTruseq)
 
     # Cache protocol method lookups as local variables
     check_strand = protocol.check_strand_matches
     get_identity = protocol.get_reads_identity
     get_utr_size = protocol.get_utr_size_from_read
     get_obs_id = protocol.get_observation_id
+    whitelist = protocol.barcode_whitelist
+    allowed = (
+        set(whitelist) if whitelist is not None and not protocol._reads_have_batch_suffix else set()
+    )
+    resolved: dict[str, str] = {}
     get_read_pos = protocol.get_read_position
     get_frag_pos = protocol.get_fragment_position
     has_umi = protocol.has_umi
@@ -283,6 +336,7 @@ def _process_interval_batch(
     )
 
     with pysam.AlignmentFile(bam_path, "rb") as bam_file:
+        contigs = set(bam_file.references)
         for name, interval in iterator:
             # Pre-extract interval fields once per interval
             iv_chrom = interval.chrom
@@ -291,134 +345,185 @@ def _process_interval_batch(
             iv_strand = interval.strand
             iv_start_d = interval.start_d
             iv_end_d = interval.end_d
+            if protocol.utr_end == "three_prime":
+                iv_end_d += -1 if iv_strand == "+" else 1
             # The longest size inside the annotated UTR, if the UTR reaches past it.
             annotated_size = interval.annotated_size if interval.extended else None
 
             read_barcodes: list[str] = []
             read_umis: list[str] = []
-            read_names: list[str | None] = []
+            fragments: dict[str, int] = {}
+            row_base = len(all_utr_names)
             utr_sizes_from_reads: list[int] = []
 
-            try:
-                for aln in bam_file.fetch(iv_chrom, iv_start, iv_end):
-                    mapping_stats["alignments"] += 1
-
-                    # Fast-path flag check
-                    flag = aln.flag
-                    if any_read:
-                        if flag & excluded_flags:
-                            if flag & 0x4:
-                                mapping_stats["unmapped"] += 1
-                            elif flag & 0x400:
-                                mapping_stats["duplicate_flag"] += 1
-                            else:  # 0x100, the last excluded flag
-                                mapping_stats["secondary"] += 1
-                            continue
-                    else:
-                        if (flag & required_flags) != required_flags or (flag & excluded_flags):
-                            if flag & 0x4:  # placed at its mate's position
-                                mapping_stats["unmapped"] += 1
-                            elif not (flag & read_flag):
-                                mapping_stats["other_mate"] += 1
-                            elif not (flag & 0x2):
-                                mapping_stats["not_proper_pair"] += 1
-                            elif flag & 0x400:
-                                mapping_stats["duplicate_flag"] += 1
-                            else:  # 0x100, the last excluded flag
-                                mapping_stats["secondary"] += 1
-                            continue
-
-                    # Strand check (inlined)
-                    read_strand = "-" if aln.is_reverse else "+"
-                    if not check_strand(read_strand, iv_strand):
-                        mapping_stats["wrong_strand"] += 1
-                        continue
-
-                    # Position extraction (protocol-controlled)
-                    ref_end = aln.reference_end
-                    if ref_end is None:  # no aligned bases, so no position
-                        mapping_stats["no_aligned_bases"] += 1
-                        continue
-                    if use_fragment:
-                        tlen = aln.template_length
-                        mate_is_usable = bool(
-                            (flag & 0x2)  # proper pair
-                            and not (flag & 0x8)  # mate mapped
-                            and aln.next_reference_id == aln.reference_id
-                            and tlen != 0
-                        )
-                        read_pos = get_frag_pos(
-                            aln.reference_start,
-                            ref_end - 1,
-                            aln.is_reverse,
-                            iv_strand,
-                            aln.next_reference_start,
-                            tlen,
-                            mate_is_usable,
-                        )
-                    else:
-                        read_pos = get_read_pos(
-                            aln.reference_start,
-                            ref_end - 1,
-                            aln.is_reverse,
-                            iv_strand,
-                        )
-
-                    # Position bounds check. Fragment-positioned protocols clamp
-                    # onto the UTR's distal boundary instead of dropping, so that
-                    # fragments reaching past the annotated 3' end are not lost —
-                    # dropping them would bias every distribution proximally.
-                    if iv_strand == "+":
-                        if read_pos < iv_start_d:
-                            mapping_stats["outside_utr"] += 1
-                            continue
-                        if read_pos > iv_end_d:
-                            if not clamp_bounds:
-                                mapping_stats["outside_utr"] += 1
-                                continue
-                            read_pos = iv_end_d
-                            mapping_stats["clamped_to_utr_end"] += 1
-                    else:
-                        if read_pos > iv_start_d:
-                            mapping_stats["outside_utr"] += 1
-                            continue
-                        if read_pos < iv_end_d:
-                            if not clamp_bounds:
-                                mapping_stats["outside_utr"] += 1
-                                continue
-                            read_pos = iv_end_d
-                            mapping_stats["clamped_to_utr_end"] += 1
-
-                    # Identity extraction via adapter (only for reads that pass all checks)
-                    adapter = _PySamAdapter(aln)
-                    read_umi, read_barcode = get_identity(alignment=adapter, bam_name=bam_path)
-                    if not read_barcode:
-                        mapping_stats["no_barcode"] += 1
-                        continue
-                    if has_umi:
-                        if not read_umi:
-                            mapping_stats["no_umi"] += 1
-                            continue
-                        read_umis.append(read_umi)
-
-                    utr_size = get_utr_size(read_pos, interval)
-                    observation_id = get_obs_id(read_barcode, batch_idx)
-
-                    read_barcodes.append(observation_id)
-                    if dedup_fragments:
-                        read_names.append(aln.query_name)
-                    utr_sizes_from_reads.append(utr_size)
-            except ValueError:
+            if iv_chrom not in contigs:
                 continue
-
+            for aln in bam_file.fetch(iv_chrom, iv_start, iv_end):
+                mapping_stats["alignments"] += 1
+                # Fast-path flag check
+                flag = aln.flag
+                if flag & 0x800:
+                    mapping_stats["supplementary"] += 1
+                    continue
+                if flag & 0x200:
+                    mapping_stats["failed_qc"] += 1
+                    continue
+                if any_read:
+                    if flag & excluded_flags:
+                        if flag & 0x4:
+                            mapping_stats["unmapped"] += 1
+                        elif flag & 0x400:
+                            mapping_stats["duplicate_flag"] += 1
+                        else:  # 0x100, the last excluded flag
+                            mapping_stats["secondary"] += 1
+                        continue
+                else:
+                    if (flag & required_flags) != required_flags or (flag & excluded_flags):
+                        if flag & 0x4:  # placed at its mate's position
+                            mapping_stats["unmapped"] += 1
+                        elif not (flag & read_flag):
+                            mapping_stats["other_mate"] += 1
+                        elif not (flag & 0x2):
+                            mapping_stats["not_proper_pair"] += 1
+                        elif flag & 0x400:
+                            mapping_stats["duplicate_flag"] += 1
+                        else:  # 0x100, the last excluded flag
+                            mapping_stats["secondary"] += 1
+                        continue
+                # Strand check (inlined)
+                # R2 has the opposite strand relationship to RNA from R1.
+                reverse = aln.is_reverse ^ bool(paired_library and flag & 0x80)
+                read_strand = "-" if reverse else "+"
+                if not check_strand(read_strand, iv_strand):
+                    mapping_stats["wrong_strand"] += 1
+                    continue
+                # Position extraction (protocol-controlled)
+                ref_end = aln.reference_end
+                if ref_end is None:  # no aligned bases, so no position
+                    mapping_stats["no_aligned_bases"] += 1
+                    continue
+                if not aln.get_overlap(iv_start, iv_end):
+                    mapping_stats["no_aligned_bases"] += 1
+                    continue
+                if use_fragment:
+                    tlen = aln.template_length
+                    mate_is_usable = bool(
+                        (flag & 0x2)  # proper pair
+                        and not (flag & 0x8)  # mate mapped
+                        and aln.next_reference_id == aln.reference_id
+                        and tlen != 0
+                    )
+                    read_pos = get_frag_pos(
+                        aln.reference_start,
+                        ref_end - 1,
+                        aln.is_reverse,
+                        iv_strand,
+                        aln.next_reference_start,
+                        tlen,
+                        mate_is_usable,
+                    )
+                else:
+                    read_pos = get_read_pos(
+                        aln.reference_start,
+                        ref_end - 1,
+                        aln.is_reverse,
+                        iv_strand,
+                    )
+                unclipped = read_pos
+                # Position bounds check. Fragment-positioned protocols clamp
+                # onto the UTR's distal boundary instead of dropping, so that
+                # fragments reaching past the annotated 3' end are not lost —
+                # dropping them would bias every distribution proximally.
+                if iv_strand == "+":
+                    if read_pos < iv_start_d:
+                        mapping_stats["outside_utr"] += 1
+                        continue
+                    if read_pos > iv_end_d:
+                        if not clamp_bounds:
+                            mapping_stats["outside_utr"] += 1
+                            continue
+                        read_pos = iv_end_d
+                        mapping_stats["clamped_to_utr_end"] += 1
+                else:
+                    if read_pos > iv_start_d:
+                        mapping_stats["outside_utr"] += 1
+                        continue
+                    if read_pos < iv_end_d:
+                        if not clamp_bounds:
+                            mapping_stats["outside_utr"] += 1
+                            continue
+                        read_pos = iv_end_d
+                        mapping_stats["clamped_to_utr_end"] += 1
+                # Identity extraction via adapter (only for reads that pass all checks)
+                adapter = _PySamAdapter(aln)
+                read_umi, read_barcode = get_identity(alignment=adapter, bam_name=bam_path)
+                if not read_barcode:
+                    mapping_stats["no_barcode"] += 1
+                    continue
+                if has_umi:
+                    if not read_umi:
+                        mapping_stats["no_umi"] += 1
+                        continue
+                    read_umis.append(read_umi)
+                utr_size = get_utr_size(read_pos, interval)
+                observation_id = get_obs_id(read_barcode, batch_idx)
+                if allowed:
+                    if observation_id not in resolved:
+                        resolved[observation_id] = barcode_filtering.correct_barcode(
+                            observation_id, allowed
+                        )
+                    observation_id = resolved[observation_id]
+                if dedup_fragments or (paired_library and aln.is_paired):
+                    key = (
+                        (str(aln.get_tag("RG")) if aln.has_tag("RG") else "")
+                        + "\t"
+                        + str(aln.query_name)
+                    )
+                    row = fragments.setdefault(key, len(read_barcodes))
+                    absolute = row_base + row
+                    # Unknown mate spans must be checked conservatively.
+                    reliable = bool(
+                        flag & 0x2
+                        and aln.template_length
+                        and aln.next_reference_id == aln.reference_id
+                    )
+                    left = (
+                        min(aln.reference_start, aln.next_reference_start)
+                        if reliable
+                        else aln.reference_start
+                    )
+                    right = max(ref_end, left + abs(aln.template_length))
+                    if (
+                        (aln.is_paired and not reliable)
+                        or left < interval.left_limit
+                        or right > interval.right_limit
+                    ):
+                        evidence.fragments[absolute] = key
+                    if clamp_bounds and annotated_size is not None:
+                        # The nearest aligned base in either mate determines
+                        # whether there is still support after shortening.
+                        first = min(
+                            max(left - iv_start, 0) if iv_strand == "+" else max(iv_end - right, 0)
+                            for left, right in aln.get_blocks()
+                            if right > iv_start and left < iv_end
+                        )
+                        if first <= annotated_size:
+                            evidence.overlap.pop(absolute, None)
+                        elif row == len(read_barcodes) or absolute in evidence.overlap:
+                            evidence.overlap[absolute] = min(
+                                first, evidence.overlap.get(absolute, first)
+                            )
+                        if read_pos != unclipped:
+                            evidence.clipped.add(absolute)
+                    if row < len(read_barcodes):
+                        utr_sizes_from_reads[row] = max(utr_sizes_from_reads[row], utr_size)
+                        mapping_stats["reads"] += 1
+                        continue
+                read_barcodes.append(observation_id)
+                utr_sizes_from_reads.append(utr_size)
             # Deduplicate or pass through
             if read_barcodes:
-                if dedup_fragments:
-                    mapped_read_information = deduplicate_fragments(
-                        read_names=read_names,
-                        read_info=[read_barcodes, utr_sizes_from_reads],
-                    )
-                elif has_umi and read_umis:
+                if has_umi and read_umis:
                     # With the UMIs too when tracking, to find each molecule's reads.
                     read_info: list[list[Any]] = [read_barcodes, utr_sizes_from_reads]
                     if track:
@@ -450,6 +555,8 @@ def _process_interval_batch(
                                 utr_sizes_from_reads,
                                 annotated_size,
                                 dedup_strat,
+                                evidence,
+                                row_base,
                             )
                         )
                 else:
@@ -470,6 +577,7 @@ def _process_interval_batch(
         mapping_stats,
         umi_reads,
         all_annotated_sizes,
+        evidence,
     )
 
 
@@ -480,6 +588,8 @@ def _annotated_sizes(
     read_sizes: list[int],
     annotated_size: int | None,
     dedup_strategy: str,
+    evidence: _Evidence,
+    row_base: int,
 ) -> list[int]:
     """Each molecule's size from its reads inside the annotated UTR alone (-1 if none).
 
@@ -493,20 +603,28 @@ def _annotated_sizes(
     """
     if annotated_size is None:
         return list(molecules[1])
-    inside = [index for index, size in enumerate(read_sizes) if size <= annotated_size]
-    umis = [read_umis[index] for index in inside]
-    reads: list[list[Any]] = [
-        [read_barcodes[index] for index in inside],
-        [read_sizes[index] for index in inside],
-        umis,
-    ]
-    deduplicate = deduplicate_reads_keep_max if dedup_strategy == "keep_max" else deduplicate_reads
-    kept = deduplicate(read_umis=umis, read_info=reads) if inside else [[], [], []]
-    size_of = dict(zip(zip(kept[0], kept[2], strict=True), kept[1], strict=True))
-    return [
-        size_of.get((barcode, umi), -1)
-        for barcode, umi in zip(molecules[0], molecules[2], strict=True)
-    ]
+    # Retain alternative distal ends only for molecules where the final
+    # window may change the choice. The order is the protocol's preference.
+    keys = list(zip(molecules[0], molecules[2], strict=True))
+    inside: dict[tuple[str, str], int] = {}
+    outside: dict[tuple[str, str], dict[int, None]] = {}
+    for barcode, umi, size in zip(read_barcodes, read_umis, read_sizes, strict=True):
+        key = barcode, umi
+        if size > annotated_size:
+            # For keep_first the first annotated read outranks all later
+            # candidates, including ends inside the final extension.
+            if dedup_strategy == "keep_max" or key not in inside:
+                outside.setdefault(key, {})[size] = None
+        elif key not in inside or (dedup_strategy == "keep_max" and size > inside[key]):
+            inside[key] = size
+    for i, key in enumerate(keys):
+        ends = outside.get(key, {})
+        if len(ends) > 1:
+            # A compact binary column round-trips through Parquet without
+            # allocating a Python list per row. Preserve preference order.
+            ordered = sorted(ends, reverse=True) if dedup_strategy == "keep_max" else list(ends)
+            evidence.candidates[row_base + i] = np.asarray(ordered, dtype="<i4").tobytes()
+    return [inside.get(key, -1) for key in keys]
 
 
 # ---------------------------------------------------------------------------
@@ -529,6 +647,7 @@ def generate_utr_intervals(utr_regions: pd.DataFrame) -> dict[str, _IntervalData
 
     logger.info("Generating genomic interval for UTR number")
     utrs = utr_regions.itertuples()
+    track = utr_regions.attrs.get("utr_reference", {}).get("extension_gap") != "none"
     extended = "extension" in utr_regions.columns  # --extend-utrs
     for utr in tqdm(utrs, total=len(utr_regions), colour="#ffb700", ascii=" ■", desc="UTR: "):
         if extended:
@@ -537,7 +656,7 @@ def generate_utr_intervals(utr_regions: pd.DataFrame) -> dict[str, _IntervalData
                 utr.start - 1,
                 utr.end,
                 utr.strand,
-                annotated_size=utr.end - utr.start + 1 - utr.extension,
+                annotated_size=utr.annotated_max_size if track else None,
                 extended=utr.extension > 0,
             )
         else:
@@ -588,7 +707,20 @@ def map_reads_to_utr(
 
     # _IntervalData is already picklable — no conversion needed
     interval_items = list(intervals.items())
+    if isinstance(protocol, ProtocolTruseq):
+        _fragment_limits(list(intervals.values()))
+    with pysam.AlignmentFile(bam, "rb") as source:
+        if not source.has_index():
+            raise ValueError(f"{bam} needs an index for coordinate queries")
+        common = set(source.references).intersection(iv.chrom for iv in intervals.values())
+        if not common:
+            raise ValueError(
+                f"{bam} shares no contigs with the UTR reference. Check the assembly and chromosome names."
+            )
 
+        absent = {iv.chrom for iv in intervals.values()} - common
+        if absent:
+            logger.warning("Skipping %s reference contigs missing from %s", len(absent), bam)
     if parallel and len(interval_items) > 50:
         # Parallel path — split intervals across workers. Resolve n_jobs first
         # so batch sizing matches the worker count actually used.
@@ -615,7 +747,9 @@ def map_reads_to_utr(
         mapping_stats = dict.fromkeys(MAPPING_STEPS, 0)
         umi_reads = []
         all_annotated_sizes: list[int] | None = None
-        for utr_names, obs_ids, utr_sizes, stats, batch_umi_reads, annotated in results:
+        evidence = _Evidence()
+        for utr_names, obs_ids, utr_sizes, stats, batch_umi_reads, annotated, extra in results:
+            evidence.extend(extra, len(all_utr_names))
             all_utr_names.extend(utr_names)
             all_observation_ids.extend(obs_ids)
             all_utr_sizes.extend(utr_sizes)
@@ -634,11 +768,20 @@ def map_reads_to_utr(
             mapping_stats,
             batch_umi_reads,
             all_annotated_sizes,
+            evidence,
         ) = _process_interval_batch(
             bam, interval_items, protocol, read, batch_idx, show_progress=True
         )
         umi_reads = [batch_umi_reads]
 
+    if (
+        isinstance(protocol, ProtocolFiveTenx)
+        and mapping_stats["alignments"]
+        and mapping_stats["other_mate"] == mapping_stats["alignments"]
+    ):
+        raise ValueError(
+            f"{bam} contains no aligned R1 in the targets. 5prime10x needs paired alignments with R1."
+        )
     umi_error_model = None
     if protocol.umi_error_correction:
         keep, umi_error_model = correct_umi_errors(
@@ -659,6 +802,21 @@ def map_reads_to_utr(
     utr_mappings = ensure_mapped_reads_dtypes(utr_mappings)
     if all_annotated_sizes is not None:  # for where the UTR extensions stop
         utr_mappings[ANNOTATED_SIZE] = np.array(all_annotated_sizes, dtype=np.int32)
+    if evidence.candidates:
+        utr_mappings[CANDIDATES] = pd.Series(evidence.candidates, dtype=object)
+    if evidence.overlap or evidence.clipped:
+        utr_mappings[FIRST_ALIGNED] = (
+            pd.Series(evidence.overlap, dtype=np.int32)
+            .reindex(utr_mappings.index, fill_value=0)
+            .astype(np.int32)
+        )
+        utr_mappings[CLIPPED] = utr_mappings.index.isin(evidence.clipped)
+    if evidence.fragments:
+        identities = pd.Series(evidence.fragments)
+        ambiguous = identities[identities.duplicated(keep=False)]
+        mapping_stats["ambiguous_fragments"] = int(ambiguous.nunique())
+        utr_mappings = utr_mappings.drop(index=ambiguous.index).reset_index(drop=True)
+        mapping_stats["molecules"] = len(utr_mappings)
     utr_mappings.attrs["mapping_summary"] = mapping_stats
     utr_mappings.attrs["mapping_settings"] = mapping_settings(protocol)
     if umi_error_model is not None:

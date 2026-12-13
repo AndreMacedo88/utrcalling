@@ -17,8 +17,7 @@ An extension stops before:
   merge and the annotated ones keep their coordinates;
 - the chromosome's ends.
 
-For 3' protocols it stops one more nt before them, because the read loop
-counts a read that ends one nt past a 3' end. Two extensions that grow
+Two extensions that grow
 towards each other on opposite strands, for protocols that count both, share
 the room between them, half each, so that no read counts in both. The exons
 of the region's own genes do not stop it: a non-coding isoform that
@@ -45,7 +44,7 @@ import pandas as pd
 from utrcalling.core.module_log import module_logger
 
 UTR_ENDS = ("three_prime", "five_prime")
-# Where the extensions stop by default: at the first 20 nt without read ends,
+# By default, consecutive supporting ends can be at most 20 nt apart,
 # the gap of distance clustering of 5' ends (CAGEr's "distclu").
 DEFAULT_GAP = 20
 # The extension gap that counts every read end within the extension.
@@ -56,6 +55,9 @@ NO_GAP = "none"
 # what a molecule falls back on when the size from all its reads lies past
 # where its UTR's extension stops.
 ANNOTATED_SIZE = "utr_size_annotated"
+CANDIDATES = "alternative_sizes"
+FIRST_ALIGNED = "first_aligned"
+CLIPPED = "clipped"
 
 
 @dataclass(frozen=True)
@@ -139,10 +141,6 @@ def extend_regions(
     transcript_ends = _transcript_ends(utrs, extension.utr_end)
     blockers = _Blockers(regions, exons, extension.both_strands)
     genes = regions["name"].astype(str).str.split(",").to_list()
-    # The read loop counts a read that ends 1 nt past a 3' end (where 3' sizes
-    # equal the UTR's length): stop 1 nt earlier, so that it is not a blocker's.
-    margin = 1 if extension.utr_end == "three_prime" else 0
-
     added = np.zeros(len(regions), dtype=np.int64)
     for row in range(len(regions)):
         if (chroms[row], strands[row], distal[row]) not in transcript_ends:
@@ -153,8 +151,8 @@ def extend_regions(
             beyond = starts[row] - 1
             reach = max(beyond - extension.length + 1, 1)
             if beyond >= reach:
-                stop = group.below(beyond, reach - margin, own)
-                added[row] = max(beyond - max(stop + 1 + margin, reach) + 1, 0)
+                stop = group.below(beyond, reach, own)
+                added[row] = max(beyond - max(stop + 1, reach) + 1, 0)
         else:
             beyond = ends[row] + 1
             reach = beyond + extension.length - 1
@@ -162,13 +160,15 @@ def extend_regions(
             if length is not None:
                 reach = min(reach, length)
             if beyond <= reach:
-                stop = group.above(beyond, reach + margin, own)
-                added[row] = max(min(stop - 1 - margin, reach) - beyond + 1, 0)
+                stop = group.above(beyond, reach, own)
+                added[row] = max(min(stop - 1, reach) - beyond + 1, 0)
     if extension.both_strands:
-        added = _share_facing_rooms(chroms, starts, ends, lower, added, margin)
+        added = _share_facing_rooms(chroms, starts, ends, lower, added)
     regions["start"] = np.where(lower, starts - added, starts)
     regions["end"] = np.where(lower, ends, ends + added)
     regions["extension"] = added
+    # Sizes at the distal base of a length L region are L-1 (3') and L (5').
+    regions["annotated_max_size"] = ends - starts + int(extension.utr_end == "five_prime")
 
     extended = added[added > 0]
     module_logger().info(
@@ -189,7 +189,6 @@ def _share_facing_rooms(
     ends: npt.NDArray[np.int64],
     lower: npt.NDArray[np.bool_],
     added: npt.NDArray[np.int64],
-    margin: int,
 ) -> npt.NDArray[np.int64]:
     """Share the room between extensions that grow towards each other, half each.
 
@@ -201,7 +200,6 @@ def _share_facing_rooms(
         chroms, starts, ends: The regions' annotated coordinates.
         lower: Whether each region grows towards lower coordinates.
         added: How far each region would grow.
-        margin: The nt past a region's end that the read loop still counts.
 
     Returns:
         How far each grows, so that no position is counted by two of them.
@@ -218,12 +216,12 @@ def _share_facing_rooms(
             down = by_start[index]
             if not lower[down] or added[down] == 0:
                 continue
-            if ends[up] + added[up] + margin < starts[down] - added[down] - margin:
+            if ends[up] + added[up] < starts[down] - added[down]:
                 continue  # they do not meet
             room = starts[down] - ends[up] - 1
             half = room // 2
-            added[up] = min(added[up], max(half - margin, 0))
-            added[down] = min(added[down], max(room - half - margin, 0))
+            added[up] = min(added[up], max(half, 0))
+            added[down] = min(added[down], max(room - half, 0))
     return added
 
 
@@ -369,6 +367,8 @@ def in_extension(var: pd.DataFrame) -> npt.NDArray[np.bool_]:
         var: Sites with ``utr_size`` and their UTR's ``start``, ``end`` and
             ``extension``.
     """
+    if "annotated_max_size" in var:
+        return var["utr_size"].to_numpy(np.int64) > var["annotated_max_size"].to_numpy(np.int64)
     annotated = var["end"].to_numpy(np.int64) - var["start"].to_numpy(np.int64) + 1
     annotated -= var["extension"].to_numpy(np.int64)
     return var["utr_size"].to_numpy(np.int64) > annotated
@@ -419,12 +419,14 @@ def stop_at_ends(
         read ends past their annotated end.
     """
     regions = regions.copy()
-    annotated = regions["end"] - regions["start"] + 1 - regions["extension"]
+    annotated = (
+        regions["end"] - regions["start"] + int(utr_end == "five_prime") - regions["extension"]
+    )
     names = pd.Categorical(read_mappings["utr_name"])
     codes = names.codes
     annotated_or_nan = annotated.reindex(names.categories).to_numpy(np.float64)
     missing = np.isnan(annotated_or_nan)
-    if missing[np.unique(codes)].any():
+    if missing.any() and missing[codes].any():
         absent = names.categories[missing].intersection(names.categories[np.unique(codes)])
         raise ValueError(
             f"The read mappings hold UTRs that the reference lacks ({', '.join(absent[:5])}...): "
@@ -435,7 +437,24 @@ def stop_at_ends(
 
     # The distinct sizes past the annotated end, by UTR and size.
     beyond = past > 0
-    ends = pd.DataFrame({"utr": codes[beyond], "past": past[beyond]}).drop_duplicates()
+    if CLIPPED in read_mappings:
+        beyond &= ~read_mappings[CLIPPED].eq(True).to_numpy()
+    ends = pd.DataFrame({"utr": codes[beyond], "past": past[beyond]})
+    candidates = {}
+    if CANDIDATES in read_mappings:
+        candidates = {
+            i: np.frombuffer(read_mappings[CANDIDATES].iat[i], dtype="<i4")
+            for i in np.flatnonzero(read_mappings[CANDIDATES].notna())
+        }
+        alternatives = [
+            (codes[i], size - annotated_per_name[codes[i]])
+            for i, values in candidates.items()
+            for size in values
+        ]
+        ends = pd.concat(
+            [ends, pd.DataFrame(alternatives, columns=["utr", "past"])], ignore_index=True
+        )
+    ends = ends.drop_duplicates()
     ends = ends.sort_values(["utr", "past"], kind="stable")
     before = ends.groupby("utr", sort=False)["past"].shift(fill_value=0)
     broken = ((ends["past"] - before) > gap).groupby(ends["utr"], sort=False).cummax()
@@ -450,8 +469,15 @@ def stop_at_ends(
         kept = read_mappings.copy()
         stop = annotated_per_name[codes] + reach_per_code[codes]
         kept["utr_size"] = np.minimum(sizes.to_numpy(), stop).astype(sizes.dtype)
+        if FIRST_ALIGNED in kept:
+            kept = kept[kept[FIRST_ALIGNED].fillna(0).to_numpy() <= stop]
     elif ANNOTATED_SIZE in read_mappings.columns:
-        annotated_sizes = read_mappings[ANNOTATED_SIZE].to_numpy()
+        annotated_sizes = read_mappings[ANNOTATED_SIZE].to_numpy(copy=True)
+        for i, values in candidates.items():
+            limit = annotated_per_name[codes[i]] + reach_per_code[codes[i]]
+            annotated_sizes[i] = next(
+                (size for size in values if size <= limit), annotated_sizes[i]
+            )
         fallen_back = ~within & (annotated_sizes >= 0)
         keep = within | fallen_back
         kept = read_mappings[keep].copy()
@@ -460,7 +486,7 @@ def stop_at_ends(
         )
     else:
         kept = read_mappings[within]
-    kept = kept.drop(columns=ANNOTATED_SIZE, errors="ignore")
+    kept = kept.drop(columns=[ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED], errors="ignore")
     reach = pd.Series(reach_per_code, index=names.categories).reindex(regions.index).fillna(0)
     reach = reach.to_numpy(np.int64)
     cut = regions["extension"].to_numpy(np.int64) - reach

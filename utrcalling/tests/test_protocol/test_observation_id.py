@@ -174,7 +174,7 @@ class TestGetObservationIdStandardTenx(unittest.TestCase):
 
     def test_with_batch_suffix(self):
         result = self.prot_with_batch.get_observation_id("AAACCCAAGAAACACT-1", "1")
-        self.assertEqual(result, "AAACCCAAGAAACACT-1-1")
+        self.assertEqual(result, "AAACCCAAGAAACACT-1")
 
     def test_without_batch(self):
         result = self.prot_no_batch.get_observation_id("AAACCCAAGAAACACT-1", "1")
@@ -213,7 +213,7 @@ class TestGetObservationIdStandardSmartseq(unittest.TestCase):
     def test_observation_id_from_bam_path(self):
         """Standard SmartSeq3 uses BAM path as the barcode/identity."""
         result = self.prot.get_observation_id("path/sample1.bam", batch_idx="1")
-        self.assertEqual(result, "path/sample1.bam")
+        self.assertEqual(result, "sample1")
 
     def test_default_label_batches_false(self):
         """Inherits label_batches=False from ProtocolSmartseq."""

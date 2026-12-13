@@ -52,7 +52,7 @@ class TestFilterUtrSizes(Test10x):
 
     def test_number_of_features(self) -> None:
         n_unique_utrs = len(self.filtered["utr_name"].unique())
-        self.assertEqual(n_unique_utrs, 63)
+        self.assertEqual(n_unique_utrs, 61)
 
     def test_is_filtered(self):
         utr_data = self.filtered[self.filtered["utr_name"] == "ENSMUSG00000001036"]

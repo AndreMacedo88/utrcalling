@@ -116,8 +116,8 @@ class TestBulkPeMapping(_BulkPeBase):
 
     def test_utr3_sizes(self):
         # frag_proximal 141, frag_inside 551, read_unpaired 841,
-        # frag_overrun clamped to the UTR end -> 1275
-        self.assertEqual(self._sizes("UTR3"), [141, 551, 841, 1275])
+        # frag_overrun clamped to the UTR end -> 1274
+        self.assertEqual(self._sizes("UTR3"), [141, 551, 841, 1274])
 
     def test_utr2_minus_strand_size(self):
         self.assertEqual(self._sizes("UTR2"), [77])
@@ -138,7 +138,7 @@ class TestBulkPeMapping(_BulkPeBase):
         self.assertIn(141, self._sizes("UTR3"))
 
     def test_overrunning_fragment_is_clamped_not_dropped(self):
-        utr3_len = 91271933 - (91270659 - 1)
+        utr3_len = 91271933 - 91270659
         self.assertIn(utr3_len, self._sizes("UTR3"))
 
 
@@ -158,24 +158,24 @@ class TestBulkPeVersusTruseq(_BulkPeBase):
                 self.data.alignment, self.intervals, prot, read=prot.read_in_pair
             )
 
-    def test_truseq_unstranded_double_counts_a_fragment(self):
+    def test_truseq_unstranded_counts_one_fragment(self):
         truseq = self._truseq_mappings()
         sizes = sorted(truseq[truseq["utr_name"] == "UTR2"]["utr_size"].tolist())
-        # both mates of frag_minus survive, at different distances from the UTR start
-        self.assertEqual(sizes, [37, 77])
+        # The distal mate supplies the fragment endpoint.
+        self.assertEqual(sizes, [77])
 
     def test_bulk_pe_counts_that_fragment_once(self):
         self.assertEqual(self._sizes("UTR2"), [77])
 
-    def test_bulk_pe_produces_fewer_observations(self):
+    def test_both_protocols_count_each_fragment_once(self):
         truseq = self._truseq_mappings()
-        self.assertLess(len(self.mappings), len(truseq))
+        self.assertEqual(len(self.mappings), len(truseq))
 
-    def test_bulk_pe_reaches_further_into_the_utr(self):
-        # the fragment's distal base is downstream of either mate's own distal base
+    def test_both_mates_in_the_utr_give_the_same_distal_endpoint(self):
+        # Where both ends align, both methods recover the same distal base.
         truseq = self._truseq_mappings()
         truseq_inside = [s for s in truseq[truseq["utr_name"] == "UTR3"]["utr_size"].tolist()]
-        self.assertIn(441, truseq_inside)  # R1's own distal base
+        self.assertIn(551, truseq_inside)
         self.assertNotIn(441, self._sizes("UTR3"))  # superseded by the fragment end
         self.assertIn(551, self._sizes("UTR3"))
 

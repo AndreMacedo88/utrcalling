@@ -1,0 +1,480 @@
+"""Independent genomic coordinates, library identities and molecule-level controls."""
+
+import contextlib
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pysam
+from scipy import sparse
+
+from utrcalling import runtime
+from utrcalling.core import anndata_processing as ap
+from utrcalling.core import barcode_filtering, core, genome, utr_mapping, utr_reference
+from utrcalling.core import peak_calling_anndata as pc
+from utrcalling.core.peak_calling.scores import share_at_frequent_sites
+from utrcalling.core.stats import design
+
+CB = "AAACCCAAGAAACACT"
+U = "AACGATTTCCGA"
+G3 = "three_prime_utr"
+G5 = "five_prime_utr"
+EXT = "--extend-utrs 100"
+
+
+def line(
+    feature: str,
+    lo: int,
+    hi: int,
+    strand: str = "+",
+    gene: str = "G",
+    tx: str = "T",
+    kind: str = "protein_coding",
+) -> str:
+    attr = (
+        f'gene_id "{gene}"; transcript_id "{tx}"; gene_name "{gene}"; transcript_biotype "{kind}";'
+    )
+    return f"1\tref\t{feature}\t{lo}\t{hi}\t.\t{strand}\t.\t{attr}\n"
+
+
+def region(
+    lo: int = 1001, hi: int = 1100, strand: str = "+", gene: str = "G", tx: str = "T", f: str = G3
+) -> str:
+    return line("exon", lo, hi, strand, gene, tx) + line(f, lo, hi, strand, gene, tx)
+
+
+def aln(
+    name: str,
+    start: int,
+    flag: int = 16,
+    n: int = 30,
+    mate: int | None = None,
+    tlen: int = 0,
+    cb: str | None = None,
+    ub: str = U,
+    cigar: str | None = None,
+) -> pysam.AlignedSegment:
+    a = pysam.AlignedSegment()
+    a.query_name, a.query_sequence, a.flag = name, "A" * n, flag
+    a.reference_id, a.reference_start, a.mapping_quality = 0, start - 1, 60
+    a.cigarstring = cigar or f"{n}M"
+    if mate is not None:
+        a.next_reference_id, a.next_reference_start, a.template_length = 0, mate - 1, tlen
+    if cb is not None:
+        a.tags = [("CB", cb), ("UB", ub)]
+    return a
+
+
+def pair(
+    name: str, lo: int, hi: int, reverse: bool = False, n: int = 30
+) -> list[pysam.AlignedSegment]:
+    # 1-based inclusive fragment coordinates
+    right = hi - n + 1
+    return [
+        aln(name, lo, 163 if reverse else 99, n, right, hi - lo + 1),
+        aln(name, right, 83 if reverse else 147, n, lo, lo - hi - 1),
+    ]
+
+
+def bam(records: list[pysam.AlignedSegment], sample: str = "S1", chrom: str = "1") -> None:
+    path = sample + ".bam"
+    header = {"HD": {"SO": "coordinate"}, "SQ": [{"SN": chrom, "LN": 5000}]}
+    with pysam.AlignmentFile(path, "wb", header=header) as out:
+        for record in sorted(records, key=lambda a: a.reference_start):
+            out.write(record)
+    pysam.index(path)
+
+
+def cli(args: str) -> ad.AnnData:
+    with patch.object(
+        sys,
+        "argv",
+        ["utrcalling", *args.split(), "--cores", "1", "--no-log-file", "-r", "-o", "result.h5ad"],
+    ):
+        runtime.main()
+    return ad.read_h5ad("result.h5ad")
+
+
+def run(
+    gtf: str,
+    mode: str = "truseq",
+    options: str = "",
+    inputs: str = "S1.bam",
+    csv: str = "sample_id,treatment\nS1,control\n",
+) -> ad.AnnData:
+    Path("genes.gtf").write_text(gtf)
+    Path("a.csv").write_text(csv)
+    return cli(f"run genes.gtf -a {inputs} -A a.csv -p {mode} {options}")
+
+
+class MappingContracts(unittest.TestCase):
+    def setUp(self):
+        work = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(work))
+
+    def test_exact_distal_boundary_on_both_strands(self):
+        for strand in ("+", "-"):
+
+            def reads(excess, strand=strand):
+                if strand == "+":
+                    return aln(str(excess), 1071 + excess, 16)
+                return aln(str(excess), 1001 - excess, 0)
+
+            bam([reads(0), reads(1)])
+            plain = run(region(strand=strand))
+            self.assertEqual(plain.var.utr_size.tolist(), [99])
+            extended = run(region(strand=strand), options=EXT)
+            self.assertEqual(extended.var.utr_size.tolist(), [99, 100])
+            self.assertEqual(extended.var.in_extension.tolist(), [False, True])
+            self.assertEqual(extended.var.extension.tolist(), [1, 1])
+            self.assertEqual(
+                genome.site_positions(extended.var, "three_prime").tolist(),
+                [1100, 1101] if strand == "+" else [1001, 1000],
+            )
+            bam([reads(0), reads(21)])
+            stopped = run(region(strand=strand), options=EXT)
+            self.assertEqual(stopped.var.utr_size.tolist(), [99])
+            self.assertEqual(stopped.var.extension.tolist(), [0])
+
+    def test_fragment_cannot_support_two_facing_genes(self):
+        bam(pair("f", 1111, 1190))
+        facing = region() + region(1201, 1300, "-", "H", "Z")
+        for options in (EXT, EXT + " --extension-gap none"):
+            counted = run(facing, "bulk_pe", options)
+            self.assertEqual(counted.X.sum(), 0)
+            self.assertEqual(
+                counted.uns["utrcalling"]["mapping_summary"].loc["total", "ambiguous_fragments"], 1
+            )
+
+    def test_clipped_and_skipped_bases_cannot_create_support(self):
+        records = [
+            aln("spliced", 951, 99, 80, 1201, 280, cigar="40M200N40M"),
+            aln("spliced", 1201, 147, 30, 951, -280),
+        ]
+        bam(records)
+        self.assertEqual(run(region(), "bulk_pe").X.sum(), 0)
+        bam(pair("far", 1140, 1190) + pair("inside", 1040, 1089))
+        sites = run(region(), "bulk_pe", EXT)
+        self.assertEqual(sites.var.utr_size.tolist(), [88])
+        self.assertEqual(sites.X.sum(), 1)
+
+    def test_stranded_pair_and_primary_records(self):
+        bam(
+            [
+                *pair("f", 1010, 1090, reverse=True),
+                aln("supplementary", 1040, 16 + 2048),
+                aln("bad", 1040, 16 + 512),
+            ]
+        )
+        sites = run(region() + region(1001, 1100, "-", "H", "Z"))
+        self.assertEqual(sites.var.utr_name.tolist(), ["G"])
+        self.assertEqual(sites.var.utr_size.tolist(), [89])
+        self.assertEqual(sites.X.sum(), 1)
+        self.assertEqual(sites.obs["treatment"].tolist(), ["control"])
+
+    def test_recover_an_intermediate_candidate_in_each_direction(self):
+        bam([aln(str(i), s, 0, cb=CB + "-1") for i, s in enumerate([1040, 1081, 1140])])
+        data = run(region(), "standard_10x", EXT + " -i", csv=f"barcode\n{CB}-1\n")
+        self.assertEqual(data.var.utr_size.tolist(), [109])
+        self.assertEqual(data.var.extension.tolist(), [10])
+        recount = cli(
+            "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts.parquet -A a.csv -p standard_10x"
+        )
+        pd.testing.assert_frame_equal(data.var, recount.var)
+        self.assertEqual(recount.X.sum(), 1)
+        bam([r for i, s in enumerate([940, 991]) for r in pair(f"r{i}_AACGTTCG", s, s + 89)])
+        data = run(region(f=G5), "smart-seq_cap-readname", EXT)
+        self.assertEqual(data.var.utr_size.tolist(), [110])
+
+    def test_first_annotated_start_wins_on_minus_strand(self):
+        # The first R1 is annotated. A later start of the same molecule
+        # cannot lengthen it, or help another molecule bridge a gap.
+        bam(
+            pair("a_AACGTTCG", 1010, 1090, True)
+            + pair("b_AACGTTCG", 1030, 1110, True)
+            + pair("c_CCGTAATC", 1050, 1130, True)
+        )
+        data = run(region(f=G5, strand="-"), "smart-seq_cap-readname", EXT)
+        self.assertEqual(data.var.utr_size.tolist(), [90])
+        self.assertEqual(data.var.extension.tolist(), [0])
+        self.assertEqual(data.X.sum(), 1)
+
+    def test_five_prime_terminal_base_stays_annotated_after_concat(self):
+        bam(pair("a_AACGTTCG", 1001, 1080))
+        plain = run(region(f=G5), "bulk_5prime")
+        bam(pair("b_CCGTAATC", 1991, 2080))
+        extended = run(region(2001, 2100, f=G5, gene="H"), "bulk_5prime", EXT)
+        extended.obs_names = ["S2"]
+        combined = ap.concatenate_adata([plain, extended])
+        sites = combined.var.set_index("utr_name")
+        self.assertEqual(sites.loc["G", "annotated_max_size"], 100)
+        self.assertFalse(sites.loc["G", "in_extension"])
+        self.assertTrue(sites.loc["H", "in_extension"])
+
+    def test_excluded_cell_cannot_bridge_a_gap(self):
+        bam(
+            [
+                aln("inside", 1040, 0, cb=CB + "-1"),
+                aln("far", 1101, 0, cb=CB + "-1", ub="G" * 12),
+                aln("excluded", 1086, 0, cb="C" + CB[1:] + "-1"),
+            ]
+        )
+        data = run(region(), "standard_10x", EXT, csv=f"barcode\n{CB}-1\n")
+        self.assertEqual(data.var.utr_size.tolist(), [68])
+        self.assertEqual(data.X.sum(), 1)
+
+    def test_corrected_cells_in_separate_libraries(self):
+        for sample in ["S1", "S2"]:
+            bam([aln("R2", 1040, 0, cb=CB + "-1")], sample)
+        both = run(
+            region(),
+            "standard_10x",
+            inputs="S1.bam S2.bam",
+            csv=f"barcode,batch\n{CB},1\n{CB},12\n",
+        )
+        self.assertEqual(both.obs_names.tolist(), [CB + "-1", CB + "-12"])
+        np.testing.assert_array_equal(both.X.toarray(), [[1], [1]])
+
+    def test_library_identity_follows_sample_ids_and_local_gem_wells(self):
+        for sample, pos in [("S1", 1040), ("S2", 1050)]:
+            bam([aln("R2", pos, 0, cb=CB + "-1")], sample)
+        csv = f"barcode,batch,sample_id\n{CB}-1,1,S1\n{CB}-1,12,S2\n"
+        both = run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=csv)
+        self.assertEqual(both.obs_names.tolist(), [CB + "-1", CB + "-12"])
+        np.testing.assert_array_equal(both.X.toarray(), np.eye(2))
+        with self.assertRaisesRegex(ValueError, "distinct sample_id"):
+            run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=csv.replace("S2", "S3"))
+        with self.assertRaises(SystemExit):
+            run(region(), "standard_10x", csv=csv.replace(",12,", ",1,"))
+        bam([aln("a", 1040, 0, cb=CB + "-1"), aln("b", 1050, 0, cb=CB + "-12")])
+        aggregated = run(region(), "standard_10x", csv=csv.replace("-1,12", "-12,12"))
+        np.testing.assert_array_equal(aggregated.X.toarray(), np.eye(2))
+        with self.assertRaisesRegex(ValueError, "multiple GEM wells"):
+            run(region(), "standard_10x", inputs="S1.bam S2.bam", csv=csv)
+        single = run(region(), "standard_10x", inputs="S2.bam", csv=f"barcode,batch\n{CB}-1,12\n")
+        self.assertEqual(single.obs_names.tolist(), [CB + "-12"])
+
+    def test_intersection_after_stopping(self):
+        bam([aln("inside", 1040)])
+        bam([aln("isolated", 1140)], "S2")
+        args = dict(inputs="S1.bam S2.bam", csv="sample_id,treatment\nS1,A\nS2,B\n")
+        data = run(region(), options=EXT + " -m intersection -i", **args)
+        self.assertEqual(data.X.sum(), 0)
+        self.assertEqual(
+            cli(
+                "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts_merged_intersection.parquet -A a.csv -p truseq -m intersection"
+            ).X.sum(),
+            0,
+        )
+
+    def test_bad_inputs_do_not_look_like_empty_experiments(self):
+        bam([aln("one", 1040)], chrom="chr1")
+        with self.assertRaisesRegex(ValueError, "shares no contigs"):
+            run(region())
+        bam([aln("one", 1040)])
+        Path("S1.bam.bai").rename("unused.bai")
+        with self.assertRaisesRegex(ValueError, "needs an index"):
+            run(region())
+        with self.assertRaisesRegex(ValueError, "Generic UTR"):
+            run(region(f="UTR"), options="--include-noncoding")
+        with self.assertRaisesRegex(ValueError, "exon rows"):
+            run(line(G3, 1001, 1100), options=EXT)
+        with self.assertRaises(SystemExit):
+            run(region(), "bulk_5prime", "-f three_prime_utr")
+        with self.assertRaises(SystemExit):
+            run(region(), inputs="S1_control.bam", csv="sample_id\nS1\ncontrol\n")
+
+    def test_mapping_files_are_disjoint_and_compatible(self):
+        bam([aln("one", 1040)])
+        bam([aln("two", 1050)], "S2")
+        data = run(
+            region(), options="-i", inputs="S1.bam S2.bam", csv="sample_id,treatment\nS1,A\nS2,B\n"
+        )
+        self.assertEqual(data.X.sum(), 2)
+        self.assertEqual(data.obs.treatment.tolist(), ["A", "B"])
+        with self.assertRaises(SystemExit):
+            run(region(), inputs="S1.bam ./S1.bam", csv="sample_id,treatment\nS1,A\nS2,B\n")
+        files = sorted(Path("intermediate").glob("UTR_sizes_counts_*.parquet"))
+        base = "count intermediate/utr_reference_regions.parquet -p truseq -A a.csv -c "
+        self.assertEqual(cli(base + " ".join(map(str, files[:2]))).X.sum(), 2)
+        with self.assertRaises(SystemExit):
+            cli(base + " ".join(map(str, files)))
+        with self.assertRaises(SystemExit):
+            cli(base + str(files[-1]) + " -m intersection")
+        frame = pd.read_parquet(files[0])
+        frame.to_parquet("copied.parquet")
+        with self.assertRaises(SystemExit):
+            cli(base + str(files[0]) + " copied.parquet")
+        frame.attrs["mapping_settings"] = {"dedup_strategy": "different"}
+        frame.to_parquet("copied.parquet")
+        with self.assertRaises(SystemExit):
+            cli(base + str(files[1]) + " copied.parquet")
+        with self.assertRaises(SystemExit):
+            cli(base.replace("truseq", "bulk_pe") + str(files[1]))
+
+    def test_gene_axis_starts_at_coding_boundary(self):
+        gtf = (
+            region(f=G5)
+            + line("exon", 2001, 2200, "+", "G", "T")
+            + line(G5, 2001, 2100)
+            + line("exon", 2001, 2200, "+", "G", "T2")
+            + line(G5, 2001, 2100, "+", "G", "T2")
+        )
+        bam(pair("f_AACGTTCA", 991, 1090) + pair("g_ATCATTCC", 2001, 2090))
+        data = run(gtf, "bulk_5prime", "-s gene " + EXT)
+        self.assertEqual(data.var.utr_size.tolist(), [100, 210])
+        bam([aln("lnc", 1550)])
+        data = run(
+            region() + line("exon", 1500, 1700, "+", "L", "Q", "lncRNA"),
+            options="--include-noncoding -s gene",
+        )
+        self.assertEqual(data.var.noncoding.tolist(), [True])
+
+    def test_raw_barcode_rescue_before_deduplication(self):
+        changed = "C" + CB[1:]
+        records = []
+        for i, barcode in enumerate([CB, changed]):
+            mates = pair(f"tag{i}", 1010, 1090, reverse=True)
+            a = mates[1]
+            a.query_sequence = "A" * 30 + utr_mapping._reverse_complement(barcode + U)
+            a.cigarstring = "30M28S"
+            records.extend(mates)
+        bam(records)
+        data = run(region(), "10x", csv=f"barcode\n{CB}\n")
+        self.assertEqual(data.X.sum(), 1)
+        for choices in [[CB, "G" + CB[1:]], ["G" + CB[1:], CB]]:
+            self.assertEqual(barcode_filtering.correct_barcode(changed, set(choices)), changed)
+
+    def test_peak_controls(self):
+        from utrcalling.commands.qc.pas_distance import pas_distance
+        from utrcalling.core import provenance
+        from utrcalling.core.peak_calling.kde import (
+            call_peaks_using_kernel_density_estimator as call,
+        )
+
+        var = pd.DataFrame(
+            {
+                "utr_name": ["G", "G"],
+                "utr_size": [25, 45],
+                "chrom": ["1", "1"],
+                "start": [1, 1],
+                "end": [50, 50],
+                "strand": ["+", "+"],
+            },
+            index=["x", "y"],
+        )
+        a = ad.AnnData(sparse.csr_matrix([[99, 1], [0, 0]]), var=var)
+        a.obs["grp"] = ["A", "B"]
+        self.assertEqual(pc.remove_peaks_below_count(a, 0.05, 0, "grp").var_names.tolist(), ["x"])
+        self.assertEqual(
+            share_at_frequent_sites(["A", "A"], [2, 99], [True, False]).iloc[0], 2 / 101
+        )
+        np.testing.assert_array_equal(np.unique(call(np.repeat([50, 150], 5000), 12)), [50, 150])
+        Path("genome.fa").write_text(">chr1\n" + "c" * 10 + "aataaa" + "c" * 34 + "\n")
+        a.write_h5ad("sites.h5ad")
+        pas_distance("sites.h5ad", "out.tsv", "genome.fa", cores=1)
+        self.assertEqual(pd.read_csv("out.tsv", sep="\t").pas_distance.tolist(), [9, 29])
+        a.var["chrom"] = ["1", "2"]
+        a.write_h5ad("sites.h5ad")
+        with self.assertRaisesRegex(ValueError, "lacks chromosomes"):
+            pas_distance("sites.h5ad", "out.tsv", "genome.fa", cores=1)
+        provenance.record(a, utr_end="five_prime")
+        a.write_h5ad("sites.h5ad")
+        with self.assertRaisesRegex(ValueError, "3' UTR"):
+            pas_distance("sites.h5ad", "out.tsv", "genome.fa", cores=1)
+        a.X = sparse.csr_matrix([[0.8, 0.2], [0.8, 0.2]])
+        with self.assertRaisesRegex(ValueError, "integers"):
+            pc.check_raw_counts(a)
+        provenance.record(a, matrix="fractions")
+        with self.assertRaisesRegex(ValueError, "fractions"):
+            pc.check_raw_counts(a)
+
+    def test_concatenation_validates_anchors(self):
+        from utrcalling.core import provenance
+
+        bam([aln("one", 1040)])
+        first = run(region())
+        second = run(region(1021, 1120))
+        with self.assertRaisesRegex(ValueError, "unique"):
+            ap.concatenate_adata([first, second])
+        second.obs_names = ["S2"]
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            ap.concatenate_adata([first, second])
+        provenance.record(second, matrix="fractions")
+        with self.assertRaisesRegex(ValueError, "matrix"):
+            ap.concatenate_adata([first, second])
+
+    def test_explicit_references_and_read_layout(self):
+        bam([aln("one", 1040)])
+        text = region().replace('gene_name "G";', "")
+        data = run(
+            text, options="--label-batches true", csv="sample_id,batch,treatment\nS1,10,control\n"
+        )
+        self.assertEqual(data.obs_names.tolist(), ["S1-10"])
+        self.assertEqual(data.obs.treatment.tolist(), ["control"])
+        self.assertEqual(data.var.gene_name.tolist(), ["G"])
+        self.assertEqual(data.uns["utrcalling"]["site_evidence"], "fragment_end")
+        with self.assertRaisesRegex(ValueError, "transcript_id"):
+            run(text.replace('transcript_id "T";', ""))
+        run(region() + region(900, 990, gene="H", tx="X").replace("1\tref", "2\tref"))
+        bam([aln("R2", 1040, flag=147, mate=1030, tlen=-40, cb=CB + "-1")])
+        with self.assertRaisesRegex(ValueError, "aligned R1"):
+            run(region(f=G5), "5prime10x", "-v 1", csv=f"barcode\n{CB}-1\n")
+
+    def test_extents_across_compatible_matrices(self):
+        bam([aln("one", 1040)])
+        plain = run(region())
+        bam([aln("two", 1081)])
+        extended = run(region(), options=EXT)
+        extended.obs_names = ["S2"]
+        combined = ap.concatenate_adata([plain, extended])
+        self.assertEqual(combined.var.annotated_max_size.tolist(), [99, 99])
+        self.assertEqual(
+            combined.var.in_extension.tolist(),
+            [True, False] if combined.var.utr_size.iloc[0] == 109 else [False, True],
+        )
+        self.assertEqual(set(combined.var.end), {1110})
+
+    def test_intersection_uses_selected_cells(self):
+        bam([aln("a", 1040, 0, cb=CB + "-1")])
+        bam([aln("b", 1040, 0, cb="G" * 16 + "-1")], "S2")
+        data = run(
+            region(),
+            "standard_10x",
+            "-m intersection",
+            inputs="S1.bam S2.bam",
+            csv=f"barcode,batch\n{CB},1\n{CB},2\n",
+        )
+        self.assertEqual(data.X.sum(), 0)
+
+    def test_unreliable_mate_span_and_clipped_support(self):
+        pair1 = pair("near", 1040, 1120)
+        pair2 = pair("clipped", 1040, 1210)
+        pair3 = pair("skipped", 1140, 1190)
+        for record in pair1:
+            record.set_tag("RG", "one")
+        bam([*pair1, *pair2, *pair3, aln("orphan", 1045, flag=1, mate=1070)])
+        data = run(region(), "bulk_pe", EXT)
+        self.assertEqual(data.var.extension.unique().tolist(), [20])
+        self.assertEqual(data.X.sum(), 3)
+        self.assertEqual(data.var.utr_size.tolist(), [73, 119])
+        self.assertEqual(data.X.toarray().tolist(), [[1, 2]])
+
+    def test_mirrored_gene_axis(self):
+        from utrcalling.core.process_mapped_reads import _compute_gene_offsets
+
+        frame = pd.DataFrame(
+            {
+                "start": [1001, 2001],
+                "end": [1100, 2100],
+                "strand": ["-", "-"],
+                "utr_name": ["A", "B"],
+            }
+        )
+        self.assertEqual(_compute_gene_offsets(frame, "five_prime"), {"A": 0, "B": 100})
+        self.assertEqual(_compute_gene_offsets(frame, "three_prime"), {"B": 0, "A": 100})

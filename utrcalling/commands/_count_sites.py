@@ -77,14 +77,42 @@ def count_sites(
     from utrcalling.core.module_log import module_logger
     from utrcalling.core.peak_calling.callers import get_caller
     from utrcalling.core.peak_calling.settings import OPTIMIZE
+    from utrcalling.core.protocol import (
+        ProtocolStandardSmartseq3,
+        ProtocolStandardTenx3,
+        ProtocolTruseq,
+    )
 
     logger = module_logger()
     reference_settings = _reference_settings(utr_reference_regions, protocol_)
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
+    from utrcalling.commands.options import SettingsError
+
+    sources = [source for frame in frames for source in frame.attrs.get("sources", [])]
+    if len(sources) != len(set(sources)):
+        raise SettingsError("Input mappings include the same BAM more than once.")
+    if any("merged" in frame.attrs for frame in frames) and (
+        len(frames) != 1 or frames[0].attrs["merged"] != protocol_.merge_method
+    ):
+        raise SettingsError("Use a merged file alone with its original --batch-merge-method.")
+    if sources:
+        expected_contract = core.mapping_contract(utr_reference_regions, protocol_)
+        if any(frame.attrs.get("mapping_contract") != expected_contract for frame in frames):
+            raise SettingsError(
+                "Mapping reference, protocol or cell list differs. Use matching map-reads files."
+            )
+        if any(
+            frame.attrs.get("mapping_settings") != frames[0].attrs.get("mapping_settings")
+            or frame.attrs.get("strandedness") != frames[0].attrs.get("strandedness")
+            for frame in frames
+        ):
+            raise SettingsError("Input mappings disagree on deduplication or strandedness.")
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
     umi_error_models = [frame.attrs.get("umi_error_model") for frame in frames]
     if len(frames) > 1:
+        if protocol_.merge_method == "intersection":
+            frames = [frame.assign(input_number=np.int32(i)) for i, frame in enumerate(frames)]
         read_mappings = core.merge_samples_utr_sizes(
             utr_sizes_counts=frames, protocol=protocol_, store=store_intermediate
         )
@@ -95,6 +123,10 @@ def count_sites(
     # inputs stop continuing the UTRs' ends, unless they count every end.
     gap = reference_settings.get("extension_gap")
     if isinstance(gap, int):
+        if protocol_.barcode_whitelist is not None:
+            read_mappings = read_mappings[
+                read_mappings["observation_id"].isin(protocol_.barcode_whitelist)
+            ]
         read_mappings, utr_reference_regions = utr_extension.stop_at_ends(
             read_mappings,
             utr_reference_regions,
@@ -102,15 +134,22 @@ def count_sites(
             gap,
             clamp=protocol_.clamp_out_of_bounds,
         )
-    elif utr_extension.ANNOTATED_SIZE in read_mappings.columns:  # needed only to stop
-        read_mappings = read_mappings.drop(columns=utr_extension.ANNOTATED_SIZE)
-
+    if "input_number" in read_mappings:
+        expected = read_mappings.attrs.get("input_count", len(frames))
+        eligible = protocol_.filter_utr_sizes(read_mappings)
+        if protocol_.barcode_whitelist is not None:
+            eligible = eligible[eligible["observation_id"].isin(protocol_.barcode_whitelist)]
+        presence = eligible.groupby("utr_name", observed=True)["input_number"].nunique()
+        read_mappings = eligible[
+            eligible["utr_name"].isin(presence.index[presence == expected])
+        ].drop(columns="input_number")
     if summarization_level.lower() != "utr":
         logger.info(f"Collapsing UTR size information to {summarization_level}-level")
         utr_reference_regions, read_mappings = core.merge_utrs_per_feature(
             utr_regions=utr_reference_regions,
             read_mappings=read_mappings,
             level=summarization_level,
+            utr_end=protocol_.utr_end,
         )
     counting = {"molecules_after_merge": len(read_mappings)}
     if isinstance(gap, int):
@@ -137,6 +176,17 @@ def count_sites(
     if all(model is not None for model in umi_error_models):  # the UMI error correction was on
         settings["umi_error_model"] = qc.umi_error_models(inputs, umi_error_models)
     settings |= reference_settings
+    if isinstance(protocol_, (ProtocolTruseq, ProtocolStandardSmartseq3, ProtocolStandardTenx3)):
+        settings["site_evidence"] = "fragment_end"
+        logger.warning(
+            "Fragment-end peaks summarize aligned fragments. Validate cleavage sites with independent end-capture data."
+        )
+    if protocol_.barcode_whitelist is not None:
+        logger.info(
+            "Retained %s of %s listed observations",
+            filtered_reads["observation_id"].nunique(),
+            len(protocol_.barcode_whitelist),
+        )
 
     def add_mapping_summary(adata: anndata.AnnData) -> None:
         """Count the molecules of the first matrix: raw sizes and peaks have the same."""

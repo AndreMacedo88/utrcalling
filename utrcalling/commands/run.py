@@ -42,6 +42,7 @@ from utrcalling.commands.options import (
     UmiLength,
     create_protocol,
     noncoding_ends,
+    selected_feature,
     umi_settings,
     utr_extension,
 )
@@ -52,7 +53,7 @@ def run(
     *,
     alignments: Alignments,
     annotations_file: AnnotationsFile,
-    feature: Feature = "three_prime_utr",
+    feature: Feature | None = None,
     extend_utrs: ExtendUtrs = 0,
     extension_gap: ExtensionGap = None,
     include_noncoding: IncludeNoncoding = False,
@@ -138,7 +139,7 @@ def run(
     logger.info("Preparing utr reference regions")
     utr_reference_regions = core.prepare_utr_reference_regions(
         utr_annotation,
-        feature,
+        selected_feature(feature, protocol_),
         store=store_intermediate,
         extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
         noncoding=noncoding_ends(include_noncoding, noncoding_biotypes, protocol_),

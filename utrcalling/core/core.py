@@ -17,6 +17,8 @@ UTR peaks as var.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anndata
@@ -36,7 +38,7 @@ from utrcalling.core import (
     utr_reference,
 )
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
-from utrcalling.core.protocol import Protocol
+from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolTenx
 from utrcalling.core.utr_mapping import _IntervalData
 
 if TYPE_CHECKING:
@@ -74,9 +76,20 @@ def prepare_utr_reference_regions(
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
     """
     utr = utr_reference.read_gtf(gtf, feature)
+    if utr.empty:
+        raise ValueError(
+            f"No {feature} features found. Use an annotation with explicit three_prime_utr or five_prime_utr rows. Generic UTR rows do not identify the measured end."
+        )
+    missing = {"gene_id", "transcript_id"}.difference(utr.columns)
+    if missing:
+        raise ValueError(f"GTF features need {', '.join(sorted(missing))}")
+    if "gene_name" not in utr:
+        utr["gene_name"] = utr["gene_id"]
     exons = None
     if extension is not None or noncoding is not None:
         exons = utr_reference.read_exons(gtf, transcripts=noncoding is not None)
+        if exons.empty:
+            raise ValueError("UTR extension and noncoding features require exon rows in the GTF")
     if noncoding is not None:
         ends = utr_reference.noncoding_ends(exons, utr, noncoding)
         utr = pd.concat([utr, ends], ignore_index=True)
@@ -125,9 +138,16 @@ def _resolve_batch_idx(alignment: str, protocol: Protocol) -> str | None:
     if (
         protocol.label_batches
         and protocol.batches_range is not None
-        and not protocol._reads_have_batch_suffix
+        and (
+            not protocol._reads_have_batch_suffix
+            or (
+                isinstance(protocol, (ProtocolTenx, ProtocolFiveTenx))
+                and len(set(protocol.batches_range)) == 1
+                and str(next(iter(protocol.batches_range))) != "1"
+            )
+        )
     ):
-        return str(protocol.batches_range[0])
+        return str(next(iter(protocol.batches_range)))
     return None
 
 
@@ -181,12 +201,32 @@ def _map_multiple_bams(
     if protocol.sample_idx is not None:  # set together with sample_names
         batch_indices = [protocol.sample_idx[a] for a in alignments]
     elif (
+        isinstance(protocol, (ProtocolTenx, ProtocolFiveTenx))
+        and protocol.label_batches
+        and protocol.batches_range is not None
+        and protocol.annotations.columns.str.lower().isin(["sample_id"]).any()
+    ):
+        # One row per cell. Collapse the sample-to-batch map before matching
+        # filenames, so this is independent of BAM order and cell count.
+        samples = protocol.annotations[protocol._get_sample_column()].astype(str)
+        pairs = set(zip(samples, protocol.batches_range, strict=True))
+        labels = {
+            path: [batch for sample, batch in pairs if helpers.sample_in_path(sample, path)]
+            for path in alignments
+        }
+        if (
+            any(len(matches) != 1 for matches in labels.values())
+            or len({matches[0] for matches in labels.values()}) != len(alignments)
+            or len(pairs) != len(alignments)
+        ):
+            raise ValueError("Each 10x BAM needs one distinct sample_id and batch.")
+        batch_indices = [labels[path][0] for path in alignments]
+    elif (
         protocol.label_batches
         and protocol.batches_range is not None
-        and not protocol._reads_have_batch_suffix
-        and len(protocol.batches_range) == len(alignments)
+        and len(dict.fromkeys(protocol.batches_range)) == len(alignments)
     ):
-        batch_indices = [str(val) for val in protocol.batches_range]
+        batch_indices = [str(val) for val in dict.fromkeys(protocol.batches_range)]
     else:
         batch_indices = [str(i + 1) for i in range(len(alignments))]
 
@@ -208,6 +248,28 @@ def _map_multiple_bams(
         )
     finally:
         helpers.shutdown_joblib_pool()
+
+
+def mapping_contract(reference: pd.DataFrame, protocol: Protocol) -> str:
+    """Identify compatible reference coordinates, read chemistry and cell selection."""
+    fields = reference[["chrom", "start", "end", "strand"]].astype(str).sort_index()
+    digest = hashlib.sha256(pd.util.hash_pandas_object(fields).to_numpy().tobytes())
+    for item in (
+        type(protocol).__name__,
+        str(protocol.label_batches),
+        str(reference.attrs.get("utr_reference", {})),
+    ):
+        digest.update(item.encode())
+    if protocol.barcode_whitelist is not None:
+        digest.update("\n".join(sorted(protocol.barcode_whitelist)).encode())
+    return digest.hexdigest()
+
+
+def _stamp(frame: pd.DataFrame, path: str, reference: pd.DataFrame, protocol: Protocol) -> None:
+    """Carry the contributing library through saved and merged intermediates."""
+    frame.attrs["sources"] = [hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()]
+    frame.attrs["mapping_contract"] = mapping_contract(reference, protocol)
+    frame.attrs["strandedness"] = protocol.strandedness
 
 
 def map_aligned_reads(
@@ -237,6 +299,8 @@ def map_aligned_reads(
     if isinstance(alignments, (list, tuple)) and len(alignments) > 1:
         read_mappings = _map_multiple_bams(alignments, intervals, protocol, n_jobs=n_jobs)
         if store:
+            for frame, path in zip(read_mappings, alignments, strict=True):
+                _stamp(frame, path, utr_regions, protocol)
             storage.store_read_mappings_multi(read_mappings)
     else:
         if isinstance(alignments, (list, tuple)):
@@ -244,6 +308,7 @@ def map_aligned_reads(
         batch_idx = _resolve_batch_idx(alignments, protocol)
         read_mappings = _map_single_bam(alignments, intervals, protocol, batch_idx, n_jobs=n_jobs)
         if store:
+            _stamp(read_mappings, alignments, utr_regions, protocol)
             storage.store_read_mappings_single(read_mappings)
 
     return read_mappings
@@ -275,6 +340,15 @@ def merge_samples_utr_sizes(
         method=protocol.merge_method,
     )
     merged.attrs = {}
+    if "sources" in utr_sizes_counts[0].attrs:
+        merged.attrs.update(utr_sizes_counts[0].attrs)
+        merged.attrs.pop("umi_error_model", None)
+        merged.attrs["sources"] = [
+            source for frame in utr_sizes_counts for source in frame.attrs["sources"]
+        ]
+        merged.attrs["merged"] = protocol.merge_method
+    if "input_number" in merged:
+        merged.attrs["input_count"] = len(utr_sizes_counts)
     if all(summaries):
         merged.attrs["mapping_summary"] = {
             step: sum(summary[step] for summary in summaries) for step in summaries[0]
@@ -288,6 +362,7 @@ def merge_utrs_per_feature(
     utr_regions: pd.DataFrame,
     read_mappings: pd.DataFrame,
     level: str = "UTR",
+    utr_end: str = "three_prime",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Optionally merge per-UTR data up to gene level.
 
@@ -305,7 +380,7 @@ def merge_utrs_per_feature(
     """
     if level.lower() == "gene":
         return process_mapped_reads.merge_utrs_per_gene(
-            utr_regions=utr_regions, read_mappings=read_mappings
+            utr_regions=utr_regions, read_mappings=read_mappings, utr_end=utr_end
         )
     if level.lower() == "utr":
         return utr_regions, read_mappings
@@ -340,7 +415,9 @@ def filter_mapped_reads(
     )
     filtered = protocol.filter_utr_sizes(utr_sizes_counts, threshold=1)
     after_size_filter = len(filtered)
-    if protocol.barcode_whitelist is not None:
+    if protocol.barcode_whitelist is not None and protocol._reads_have_batch_suffix:
+        filtered = filtered[filtered["observation_id"].isin(protocol.barcode_whitelist)]
+    elif protocol.barcode_whitelist is not None:
         filtered = barcode_filtering.filter_barcodes_memory_aware(
             filtered, protocol.barcode_whitelist
         )

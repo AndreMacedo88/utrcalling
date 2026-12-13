@@ -201,6 +201,16 @@ class SettingsError(ValueError):
     """A command line whose settings a step refuses: `main` reports it without a traceback."""
 
 
+def selected_feature(feature: str | None, protocol: Protocol) -> str:
+    """Select the GTF feature for the measured end, rejecting reversed ends."""
+    expected = f"{protocol.utr_end}_utr"
+    if feature in ("five_prime_utr", "three_prime_utr") and feature != expected:
+        raise SettingsError(
+            f"This protocol measures {expected}, incompatible with --feature {feature}"
+        )
+    return feature or expected
+
+
 def create_protocol(platform: str, version: int, **settings: Any) -> Protocol:
     """protocol.create, whose refusals of the settings become SettingsError.
 
@@ -208,8 +218,13 @@ def create_protocol(platform: str, version: int, **settings: Any) -> Protocol:
         SettingsError: If the protocol refuses its settings, such as
             --dedup-strategy for a protocol without UMIs.
     """
+    from pathlib import Path
+
     from utrcalling.core import protocol
 
+    paths = settings.get("alignments", [])
+    if len(set(Path(path).resolve() for path in paths)) != len(paths):
+        raise SettingsError("Give each BAM file just once.")
     try:
         return protocol.create(platform, version, **settings)
     except ValueError as error:
@@ -253,7 +268,7 @@ Feature = Annotated[
     Parameter(
         name=("--feature", "-f"),
         group=INPUTS,
-        help="GTF feature type of the UTRs to map: three_prime_utr or five_prime_utr.",
+        help="GTF feature type. Defaults to three_prime_utr or five_prime_utr according to the protocol.",
     ),
 ]
 

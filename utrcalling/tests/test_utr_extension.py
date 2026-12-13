@@ -158,7 +158,9 @@ class TestExtendRegions(_Gtf):
         annotated = self._reference(FIVE_PRIME_GTF, "five_prime_utr")
         extended = self._five_prime()
         self.assertListEqual(list(extended.index), list(annotated.index))
-        self.assertListEqual(list(extended.columns), [*annotated.columns, "extension"])
+        self.assertListEqual(
+            list(extended.columns), [*annotated.columns, "extension", "annotated_max_size"]
+        )
         lower = extended.strand == "+"  # 5' ends: the start on +, the end on -
         np.testing.assert_array_equal(
             np.where(lower, extended.start + extended.extension, extended.start),
@@ -189,9 +191,8 @@ class TestExtendRegions(_Gtf):
         regions = self._reference(THREE_PRIME_GTF, "three_prime_utr", extension)
         expected = {
             "V": (1, 80, 0),  # the chromosome's first base
-            # Through its own exon, and 2 nt before I's: the read loop counts 1 nt
-            # past a 3' end.
-            "H": (30000, 30798, 298),
+            # Through its own exon, stopping immediately before I's.
+            "H": (30000, 30799, 299),
             "J": (39500, 40300, 500),  # - strand: the 3' end is the start
             "R": (50050, 50100, 0),  # touches T
             "L": (70050, 70100, 0),  # ends at a splice site
@@ -228,9 +229,9 @@ class TestExtendRegions(_Gtf):
         both = self._reference(
             text, "three_prime_utr", Extension(500, "three_prime", both_strands=True)
         )
-        # Each takes half of the 399 nt, less the nt past its end that the read loop counts.
-        self.assertEqual((both.loc["A", "end"], both.loc["A", "extension"]), (2198, 198))
-        self.assertEqual((both.loc["B", "start"], both.loc["B", "extension"]), (2201, 199))
+        # Each takes half of the 399 nt.
+        self.assertEqual((both.loc["A", "end"], both.loc["A", "extension"]), (2199, 199))
+        self.assertEqual((both.loc["B", "start"], both.loc["B", "extension"]), (2200, 200))
         self.assertEqual(both.loc["C", "extension"], 0)  # inside A
         self.assertEqual(both.loc["F", "extension"], 500)
         five = self._reference(
@@ -467,13 +468,13 @@ class TestStopAtEnds(unittest.TestCase):
     # U2 (-, 500 nt annotated): its only end past it is 30 nt away: no extension.
     ROWS = (
         ("U1", "a", 10),
-        ("U1", "a", 500),
-        ("U1", "a", 505),
-        ("U1", "b", 520),
-        ("U1", "b", 545),
-        ("U1", "a", 560),
+        ("U1", "a", 499),
+        ("U1", "a", 504),
+        ("U1", "b", 519),
+        ("U1", "b", 544),
+        ("U1", "a", 559),
         ("U2", "a", 499),
-        ("U2", "b", 530),
+        ("U2", "b", 529),
         ("U3", "a", 50),
         ("U4", "a", 150),
     )
@@ -486,9 +487,9 @@ class TestStopAtEnds(unittest.TestCase):
             list(zip(kept.utr_name, kept.utr_size, strict=True)),
             [
                 ("U1", 10),
-                ("U1", 500),
-                ("U1", 505),
-                ("U1", 520),
+                ("U1", 499),
+                ("U1", 504),
+                ("U1", 519),
                 ("U2", 499),
                 ("U3", 50),
                 ("U4", 150),
@@ -507,7 +508,7 @@ class TestStopAtEnds(unittest.TestCase):
         self.assertEqual(len(kept), len(self.ROWS))
 
     def test_the_ends_of_all_observations_count_together(self):
-        rows = [("U1", "a", 515), ("U1", "b", 530)]  # 15 then 30 nt past: only pooled
+        rows = [("U1", "a", 514), ("U1", "b", 529)]  # 15 then 30 nt past: only pooled
         _, regions = utr_extension.stop_at_ends(_molecules(rows), _regions(), "three_prime", 20)
         self.assertEqual(regions.loc["U1", "extension"], 30)
         _, alone = utr_extension.stop_at_ends(_molecules(rows[1:]), _regions(), "three_prime", 20)
@@ -532,7 +533,7 @@ class TestStopAtEnds(unittest.TestCase):
         )
         self.assertEqual(len(kept), len(self.ROWS))
         self.assertListEqual(
-            kept.utr_size.tolist(), [10, 500, 505, 520, 520, 520, 499, 500, 50, 150]
+            kept.utr_size.tolist(), [10, 499, 504, 519, 519, 519, 499, 499, 50, 150]
         )
         self.assertEqual(kept.utr_size.dtype, np.int32)
         self.assertEqual(regions.loc["U1", "extension"], 20)
@@ -542,13 +543,13 @@ class TestMoleculesWithReadsInsideTheUtr(unittest.TestCase):
     """Protocols with one molecule per UMI and UTR: what its reads inside the annotated UTR give."""
 
     def test_stop_falls_back_on_them(self):
-        molecules = _molecules([("U1", "a", 560), ("U1", "b", 570), ("U1", "a", 505)])
-        molecules[utr_extension.ANNOTATED_SIZE] = np.array([120, -1, 505], dtype=np.int32)
+        molecules = _molecules([("U1", "a", 559), ("U1", "b", 569), ("U1", "a", 504)])
+        molecules[utr_extension.ANNOTATED_SIZE] = np.array([120, -1, 504], dtype=np.int32)
         kept, regions = utr_extension.stop_at_ends(molecules, _regions(), "three_prime", gap=20)
         # The stop is 5 nt past the UTR: the first molecule falls back on its
         # reads inside the UTR, the second has none and is left out.
         self.assertEqual(regions.loc["U1", "extension"], 5)
-        self.assertListEqual(kept.utr_size.tolist(), [120, 505])
+        self.assertListEqual(kept.utr_size.tolist(), [120, 504])
         self.assertEqual(kept.utr_size.dtype, np.int32)
         self.assertNotIn(utr_extension.ANNOTATED_SIZE, kept.columns)
 
@@ -736,6 +737,8 @@ class TestSitesOfExtendedMatrices(unittest.TestCase):
         second = second[:, ["g_1-100", "g_3-560", "h_1-40"]].copy()
         plain = _raw_sizes()
         plain.obs_names = ["s5", "s6"]
+        plain.var["end"] -= plain.var["extension"]
+        plain = plain[:, ["g_1-100", "g_2-101", "h_1-40"]].copy()
         plain.var = plain.var.drop(columns=["extension", "in_extension"])
         joined = anndata_processing.concatenate_adata([first, second, plain])
         self.assertEqual(joined.shape, (6, 5))
@@ -756,6 +759,8 @@ class TestSitesOfExtendedMatrices(unittest.TestCase):
         self.assertListEqual(table.in_extension.tolist(), [False, True, False])
         self.assertListEqual(list(table.index), ["g_1-100", "g_2-560", "h_1-40"])
         plain = _raw_sizes()
+        plain.var["end"] -= plain.var["extension"]
+        plain = plain[:, ["g_1-100", "g_2-101", "h_1-40"]].copy()
         plain.var = plain.var.drop(columns=["extension", "in_extension"])
         self.assertNotIn("in_extension", peak_calling_anndata.peak_table(plain, 3, 1).columns)
 
@@ -939,6 +944,13 @@ class TestExtendUtrsCommand(unittest.TestCase):
         reference.attrs = {}
         reference.to_parquet("bare.parquet")
         count[1] = "bare.parquet"
+        # A modern mapping can detect the missing reference metadata.
+        with self.assertRaises(SystemExit):
+            self._main(*count, "-p", "bulk_5prime", "-r", "-o", "unsafe.h5ad", "--no-log-file")
+        # In a legacy pair, both tables lack metadata.
+        legacy = pd.read_parquet(count[3])
+        legacy.attrs = {}
+        legacy.to_parquet(count[3])
         with self.assertLogs("utrcalling", "WARNING") as logs:
             self._main(*count, "-p", "bulk_5prime", "-r", "-o", "bare.h5ad", "--no-log-file")
         self.assertIn("settings were lost", "\n".join(logs.output))
@@ -1059,8 +1071,8 @@ class TestThreePrimeEnds(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
             runtime.main()
         sites = ad.read_h5ad("a.h5ad")
-        # A stops 2 nt before C: the read loop still counts 1200, 1 nt past its end.
-        self.assertListEqual(sites.var.end.tolist(), [1199])
+        # A stops at the last base before C, genome position 1200.
+        self.assertListEqual(sites.var.end.tolist(), [1200])
         self.assertListEqual(sites.var.utr_size.tolist(), [199])  # the read before C only
         self.assertEqual(sites.X.sum(), 1)
 
@@ -1115,12 +1127,12 @@ class TestClampingProtocols(unittest.TestCase):
         return dict(zip(adata.var.utr_size, np.asarray(adata.X.sum(axis=0)).ravel(), strict=True))
 
     def test_fragments_past_the_utr_are_placed_at_its_end(self):
-        self.assertEqual(self._sizes("plain.h5ad"), {60: 1, 100: 2})
+        self.assertEqual(self._sizes("plain.h5ad"), {60: 1, 99: 2})
         # At the extended end, 100 nt past the annotated one.
         every = ("--extend-utrs", "100", "--extension-gap", "none")
-        self.assertEqual(self._sizes("every.h5ad", *every), {60: 1, 200: 2})
+        self.assertEqual(self._sizes("every.h5ad", *every), {60: 1, 199: 2})
         # The ends stop at the annotated end: the fragments are placed there again.
-        self.assertEqual(self._sizes("stopped.h5ad", "--extend-utrs", "100"), {60: 1, 100: 2})
+        self.assertEqual(self._sizes("stopped.h5ad", "--extend-utrs", "100"), {60: 1, 99: 2})
 
 
 if __name__ == "__main__":

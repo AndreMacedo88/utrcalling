@@ -47,7 +47,7 @@ class _MappingTest(unittest.TestCase):
             for a in sorted(alignments, key=lambda a: a.reference_start):
                 out.write(a)
         pysam.index(path)
-        names, _, sizes, stats, _, _ = utr_mapping._process_interval_batch(
+        names, _, sizes, stats, _, _, _ = utr_mapping._process_interval_batch(
             path, list(intervals.items()), protocol_, protocol_.read_in_pair, batch_idx=None
         )
         return names, sizes, stats
@@ -126,7 +126,7 @@ class TestFragmentClampingOnTheMinusStrand(_MappingTest):
         _, sizes, stats = self._map(
             [fragment], protocol_, {"UTR1": _IntervalData("1", 1000, 1500, "-")}
         )
-        self.assertListEqual(sizes, [500])  # the whole UTR: 1500 - 1000
+        self.assertListEqual(sizes, [499])  # the last base is 1500 - 1001 nt from the first
         self.assertEqual(stats["clamped_to_utr_end"], 1)
 
 
@@ -162,6 +162,9 @@ class TestMappingSummary(_MappingTest):
             "not_proper_pair": 0,
             "duplicate_flag": 1,
             "secondary": 1,
+            "supplementary": 0,
+            "failed_qc": 0,
+            "ambiguous_fragments": 0,
             "wrong_strand": 1,
             "no_aligned_bases": 1,
             "outside_utr": 1,

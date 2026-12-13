@@ -76,11 +76,11 @@ class TestMatrix(TestGeneratePeakCounts):
         )
 
     def test_length(self):
-        self.assertTupleEqual(self.matrix.shape, (670, 99))
+        self.assertTupleEqual(self.matrix.shape, (633, 97))
 
     def test_matrix_values_count(self):
         non_zeros_count = np.count_nonzero(self.matrix.toarray())
-        self.assertEqual(non_zeros_count, 755)
+        self.assertEqual(non_zeros_count, 709)
 
     def test_matrix_maximum(self):
         self.assertEqual(self.matrix.data.max(), 3)
@@ -95,11 +95,11 @@ class TestVar(TestGeneratePeakCounts):
         )
 
     def test_length(self):
-        self.assertTupleEqual(self.var.shape, (99, 1))
+        self.assertTupleEqual(self.var.shape, (97, 1))
 
     def test_vars_values_count(self):
         non_zeros_count = np.count_nonzero(self.var)
-        self.assertEqual(non_zeros_count, 99)
+        self.assertEqual(non_zeros_count, 97)
 
 
 class TestObs(TestGeneratePeakCounts):
@@ -111,11 +111,11 @@ class TestObs(TestGeneratePeakCounts):
         )
 
     def test_length(self):
-        self.assertTupleEqual(self.obs.shape, (670, 4))
+        self.assertTupleEqual(self.obs.shape, (633, 4))
 
     def test_obs_values_count(self):
         non_zeros_count = np.count_nonzero(self.obs)
-        self.assertEqual(non_zeros_count, 2680)
+        self.assertEqual(non_zeros_count, 2532)
 
 
 class TestGeneratePeakCountsSynthetic(unittest.TestCase):
@@ -259,15 +259,15 @@ class TestAnnData(TestGenerateCountMatrixAnndata):
 
     def test_matrix_values_count(self):
         non_zeros_count = np.count_nonzero(self.matrix_anndata.X.toarray())
-        self.assertEqual(non_zeros_count, 755)
+        self.assertEqual(non_zeros_count, 709)
 
     def test_vars_values_count(self):
         non_zeros_count = np.count_nonzero(self.matrix_anndata.var)
-        self.assertEqual(non_zeros_count, 99 * 9)
+        self.assertEqual(non_zeros_count, 97 * 9)
 
     def test_obs_values_count(self):
         non_zeros_count = np.count_nonzero(self.matrix_anndata.obs)
-        self.assertEqual(non_zeros_count, 670 * 4)
+        self.assertEqual(non_zeros_count, 633 * 4)
 
 
 class TestCountMatrixEdgeCases(unittest.TestCase):

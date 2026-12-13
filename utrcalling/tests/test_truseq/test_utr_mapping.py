@@ -149,10 +149,10 @@ class TestTruseqPairedEnd(TestMapReadsToUtrSynthetic):
                 read=self.protocol.read_in_pair,
             )
 
-    def test_only_antisense_mate_counted(self):
-        # Two alignments overlap UTR3, but only the antisense R1 is kept.
+    def test_pair_gives_one_distal_endpoint(self):
+        # Both mates support the same transcript, with R2 extending ten bases farther.
         self.assertEqual(len(self.mappings), 1)
-        self.assertEqual(self.mappings["utr_size"].tolist(), [441])
+        self.assertEqual(self.mappings["utr_size"].tolist(), [451])
 
 
 class TestTruseqGetReadPosition(unittest.TestCase):

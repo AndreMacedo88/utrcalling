@@ -69,7 +69,7 @@ def count(
     For example:
 
         utrcalling count intermediate/utr_reference_regions.parquet \\
-            -c intermediate/UTR_sizes_counts_*.parquet -A experiment.csv
+            -c intermediate/UTR_sizes_counts_[0-9]*.parquet -A experiment.csv
 
     Args:
         utr_annotation: UTR reference: the utr_reference_regions.parquet that run -i
@@ -115,6 +115,13 @@ def count(
         call_peaks_method=peak_caller,
     )
 
+    from utrcalling.commands.options import SettingsError
+
+    paths = [Path(path).resolve() for path in utr_sizes_counts]
+    if len(set(paths)) != len(paths) or (
+        len(paths) > 1 and any(path.name.startswith("UTR_sizes_counts_merged_") for path in paths)
+    ):
+        raise SettingsError("Give each original mapping once, or a single merged file by itself.")
     utr_reference_regions = helpers.load_annotations(utr_annotation)
     read_mappings = [
         helpers.check_if_path_and_open(path, method="parquet") for path in utr_sizes_counts

@@ -284,6 +284,22 @@ def generate_counts_and_anno(
         # positional integer names ('0', '1', ...) and the sample/cell identity
         # (e.g. a TruSeq sample_id) is lost.
         peaks_obs = pd.DataFrame(index=pd.Index(obs_ids_sorted, name="observation_id"))
+        sample_columns = [c for c in annotations if "sample_id" in c.lower()]
+        if sample_columns:
+            sample = sample_columns[0]
+            ids = annotations[sample].astype(str)
+            if protocol.label_batches and protocol.batches_range is not None:
+                ids = ids + "-" + np.asarray(protocol.batches_range, dtype=str)
+            if peaks_obs.index.isin(ids).all():
+                peaks_obs = (
+                    annotations.drop(columns=sample)
+                    .set_index(pd.Index(ids, name="observation_id"))
+                    .reindex(peaks_obs.index)
+                )
+            else:
+                logger.warning(
+                    "Sample sheet IDs do not cover the observed libraries. Leaving metadata out."
+                )
         return CountMatrixResult(X, peaks_var, peaks_obs)
 
 

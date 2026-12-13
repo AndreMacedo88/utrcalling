@@ -39,7 +39,7 @@ UTR2: ``start_d = 172196827``, ``end_d = 172196726``.
 
 Expected ``bulk_pe`` sizes::
 
-    UTR3: 551 (frag_inside), 141 (frag_proximal), 1275 (frag_overrun, clamped),
+    UTR3: 551 (frag_inside), 141 (frag_proximal), 1274 (frag_overrun, clamped),
           841 (read_unpaired)
     UTR2: 77 (frag_minus)
 
@@ -128,8 +128,8 @@ class Bam:
             p1, p2 = _pair("frag_proximal", 1, 91270500, 91270700)
 
             # overruns the distal end: fragment [91271800, 91271950)
-            # distal = 91271949 > end_d 91271933 -> clamped to 91271933
-            # size = 91271933 - 91270658 = 1275
+            # distal = 91271949 > end_d 91271933 -> clamped to 91271932 (zero-based)
+            # size = 91271932 - 91270658 = 1274
             o1, o2 = _pair("frag_overrun", 1, 91271800, 91271850)
 
             # unpaired read: no pair flags -> single-read fallback

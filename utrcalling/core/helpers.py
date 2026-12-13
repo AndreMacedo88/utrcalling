@@ -194,7 +194,12 @@ def check_if_path_and_open(to_check: object, method: str = "parquet") -> object:
 
             output = ad.read_h5ad(to_check)
         elif method == "csv":
-            output = pd.read_csv(to_check, sep=",")
+            identifiers = {
+                col: str
+                for col in pd.read_csv(to_check, nrows=0)
+                if "sample_id" in col.lower() or "barcode" in col.lower()
+            }
+            output = pd.read_csv(to_check, sep=",", dtype=identifiers)
         else:
             raise RuntimeError(f"Method {method} not implemented yet")
         return output

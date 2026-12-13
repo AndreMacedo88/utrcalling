@@ -45,7 +45,7 @@ class TestTenxTwo(TestMapReadsToUtr):
         )
 
     def test_length(self):
-        self.assertEqual(len(self.mappings["utr_name"].unique()), 110)
+        self.assertEqual(len(self.mappings["utr_name"].unique()), 108)
 
 
 class TestTenxThree(TestMapReadsToUtr):
@@ -73,7 +73,7 @@ class TestTenxThree(TestMapReadsToUtr):
         )
 
     def test_length(self):
-        self.assertEqual(len(self.mappings["utr_name"].unique()), 110)
+        self.assertEqual(len(self.mappings["utr_name"].unique()), 108)
 
 
 class TestTenxThreeNoBarcodes(TestMapReadsToUtr):
@@ -100,7 +100,7 @@ class TestTenxThreeNoBarcodes(TestMapReadsToUtr):
         )
 
     def test_length(self):
-        self.assertEqual(len(self.mappings["utr_name"].unique()), 110)
+        self.assertEqual(len(self.mappings["utr_name"].unique()), 108)
 
 
 class TestMapReadsToUtrSynthetic(unittest.TestCase):

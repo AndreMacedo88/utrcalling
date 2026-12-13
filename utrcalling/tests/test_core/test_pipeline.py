@@ -908,7 +908,7 @@ class TestMergeUtrsPerFeature(unittest.TestCase):
     def test_gene_level_joins_the_utrs_of_a_gene(self):
         regions, reads = core.merge_utrs_per_feature(self.regions, self.reads, level="gene")
         self.assertListEqual(list(regions.index), ["G1"])
-        self.assertListEqual(reads.utr_size.tolist(), [10, 120])
+        self.assertListEqual(reads.utr_size.tolist(), [10, 121])
 
     def test_other_levels_raise(self):
         # "transcript" was offered by the CLI but silently gave UTR-level output.

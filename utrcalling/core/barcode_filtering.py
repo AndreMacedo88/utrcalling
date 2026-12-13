@@ -6,16 +6,29 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import psutil
-from rapidfuzz import distance, process
 
 from utrcalling.core import module_log
+
+
+def correct_barcode(barcode: str, allowed: set[str]) -> str:
+    """Rescue only a unique one-base substitution, preserving all batch suffixes."""
+    if barcode in allowed:
+        return barcode
+    length = len(barcode.partition("-")[0])
+    matches = [
+        candidate
+        for position in range(length)
+        for base in "ACGT"
+        if (candidate := barcode[:position] + base + barcode[position + 1 :]) in allowed
+    ]
+    return matches[0] if len(matches) == 1 else barcode
 
 
 def filter_barcodes(utr_sizes: pd.DataFrame, whitelist: npt.NDArray[np.str_]) -> pd.DataFrame:
     """Filter observations to those matching a barcode whitelist.
 
     Exact matches are kept directly. For non-matching barcodes, a fuzzy match
-    (Hamming distance <= 1) is attempted via rapidfuzz. Matched barcodes are
+    by a single substitution is attempted within the same batch. Matched barcodes are
     replaced with their whitelist counterpart.
 
     Args:
@@ -28,37 +41,12 @@ def filter_barcodes(utr_sizes: pd.DataFrame, whitelist: npt.NDArray[np.str_]) ->
     logger = module_log.module_logger()
     logger.info("Filtering cell barcodes")
 
-    barcodes_to_test = set(utr_sizes["observation_id"].unique())
-    barcodes_correct = set()
-    barcodes_replace = {}
-    for barcode in barcodes_to_test:
-        if barcode in whitelist:
-            barcodes_correct.add(barcode)
-        else:
-            # pad: barcodes of different lengths count the missing positions as
-            # mismatches (without it, rapidfuzz raises a ValueError).
-            match = process.extract(
-                barcode,
-                whitelist,
-                scorer=distance.Hamming.distance,
-                score_cutoff=1,
-                scorer_kwargs={"pad": True},
-            )
-            if match:
-                barcode_correct = [bc[0] for bc in match]
-                for bc in barcode_correct:
-                    try:  # check if the batch is the same between barcodes
-                        if barcode.split("-")[1] == bc.split("-")[1]:
-                            barcodes_correct.add(bc)
-                            barcodes_replace[barcode] = bc
-                        else:
-                            continue
-                    except IndexError:  # if working without batches, no need to check
-                        barcodes_correct.add(bc)
-                        barcodes_replace[barcode] = bc
-                        break
-            else:
-                continue
+    barcodes_correct = set(whitelist)
+    barcodes_replace = {
+        str(barcode): resolved
+        for barcode in utr_sizes["observation_id"].unique()
+        if (resolved := correct_barcode(str(barcode), barcodes_correct)) != barcode
+    }
 
     # Apply replacements and filter — flat format, no explode/regroup needed
     if barcodes_replace:

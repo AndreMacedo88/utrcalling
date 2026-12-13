@@ -1,22 +1,11 @@
-"""Every protocol's outputs, compared with those of utrcalling 5.4.0.
+"""End-to-end regression snapshots for every protocol.
 
-For each protocol's test data, `utrcalling run` with its default settings (and
-the UMI settings of the 5' bulk protocols) maps the reads, stores the read
-mappings and writes the raw sizes, the peaks and the mapping summary. A
-snapshot of all of it (the read mappings and their attrs, each matrix's X, obs,
-var and uns, the tables) must equal the one that utrcalling 5.4.0 wrote, in
-``test_data/outputs_5.4.0.json.gz``. The only difference allowed is the
-version in the provenance record.
+The 5.4.0 data remain available for historical comparisons. The 5.6.0
+development snapshot includes the boundary, paired-end and sample fixes.
+After reviewing biological expectations, regenerate from the repository root
+with the project environment and PYTHONPATH set to the checkout::
 
-The snapshot was written by running this file with utrcalling 5.4.0 first on
-the path (a checkout of its tag; the editable install comes after PYTHONPATH):
-
-    git worktree add /tmp/utrcalling-5.4.0 v5.4.0
-    PYTHONPATH=/tmp/utrcalling-5.4.0 python utrcalling/tests/test_unchanged_outputs.py \\
-        utrcalling/tests/test_data/outputs_5.4.0.json.gz
-
-Write it again only for a change that is meant to change outputs, and say so in
-the changelog.
+    python utrcalling/tests/test_unchanged_outputs.py utrcalling/tests/test_data/outputs_5.6.0.dev0.json.gz
 """
 
 from __future__ import annotations
@@ -43,7 +32,7 @@ import scipy.sparse
 
 TESTS = Path(__file__).resolve().parent
 TEST_DATA = TESTS / "test_data"
-SNAPSHOT = TEST_DATA / "outputs_5.4.0.json.gz"
+SNAPSHOT = TEST_DATA / "outputs_5.6.0.dev0.json.gz"
 
 # The synthetic BAM files' UTRs (as in test_core/test_pipeline.py), for their GTF files.
 REGIONS_3PRIME = [
@@ -321,6 +310,9 @@ def outputs(name: str) -> dict[str, Any]:
                 snapshot[str(path)] = plain(ad.read_h5ad(path))
             elif path.suffix == ".parquet":
                 table = pd.read_parquet(path)
+                # Library hashes depend on the temporary directory.
+                if "sources" in table.attrs:
+                    table.attrs["sources"] = len(set(table.attrs["sources"]))
                 snapshot[str(path)] = {"table": plain(table), "attrs": plain(table.attrs)}
             elif path.suffix == ".tsv":
                 snapshot[str(path)] = path.read_text()
@@ -354,7 +346,7 @@ def first_difference(actual: Any, expected: Any, path: str = "") -> str | None:
 
 
 class TestOutputsAsIn540(unittest.TestCase):
-    """With its default settings, each protocol gives the outputs of utrcalling 5.4.0."""
+    """With its default settings, each protocol gives the reviewed outputs of utrcalling 5.6.0.dev0."""
 
     @classmethod
     def setUpClass(cls):

@@ -415,6 +415,8 @@ class Protocol(ABC, metaclass=CombinedMeta):
             else:
                 # str(): annotation files with bare-integer sample IDs come back
                 # from pandas as int64, and observation IDs must be strings.
+                if sample_bam[0] in sample_names_dict:
+                    raise ValueError(f"Multiple sample IDs match {sample_bam[0]}")
                 sample_names_dict[sample_bam[0]] = str(sample)
                 # No batch column -> no batch index for this sample.
                 sample_idx_dict[sample_bam[0]] = (
@@ -509,13 +511,16 @@ class Protocol(ABC, metaclass=CombinedMeta):
         annotations = self.annotations.copy()
         if self.label_batches and (self.batches_range is not None):
             barcodes = annotations.loc[:, self.barcode_column_name]
-            if barcodes.str.match(r".*-[\d]$").all():
-                pass
-            else:
-                barcodes_suffix = [f"-{val}" for val in self.batches_range]
-                annotations.loc[:, self.barcode_column_name] = (
-                    barcodes.astype(str) + barcodes_suffix
-                )
+            labelled = barcodes.str.contains(r"-\d+$")
+            if self._reads_have_batch_suffix and barcodes.str.endswith("-1").all():
+                # Independent single-well runs may each export the local -1.
+                barcodes = barcodes.str.removesuffix("-1")
+                labelled = barcodes.str.contains(r"-\d+$")
+            suffixes = [f"-{val}" for val in self.batches_range]
+            keys = barcodes.where(labelled, barcodes.astype(str) + suffixes)
+            if keys.duplicated().any():
+                raise ValueError("Cell IDs must be unique after labelling batches.")
+            annotations.loc[:, self.barcode_column_name] = keys
             return annotations
         elif self.label_batches:
             msg = "Please use a column in your annotation file with the batch information"
@@ -541,6 +546,14 @@ class Protocol(ABC, metaclass=CombinedMeta):
             The observation ID, optionally suffixed with '-{batch_idx}'.
         """
         if self.label_batches and batch_idx is not None:
+            # A single GEM well in each independently processed library is
+            # named -1 by Cell Ranger. The sample sheet supplies its batch.
+            if self._reads_have_batch_suffix:
+                if "-" in barcode and not barcode.endswith("-1"):
+                    raise ValueError(
+                        "For multiple GEM wells, supply a single BAM with its original CB suffixes."
+                    )
+                barcode = barcode.removesuffix("-1")
             return f"{barcode}-{batch_idx}"
         return barcode
 
@@ -785,7 +798,7 @@ class ProtocolTenx3(ProtocolTenx):
         read_seq = alignment.read.seq
         read_barcode = helpers.to_string(read_seq[:16])
         read_umi = helpers.to_string(read_seq[16:28])  # 12 bp UMI
-        return read_umi, read_barcode
+        return read_umi if len(read_seq) >= 28 else "", read_barcode
 
 
 class ProtocolTenx2(ProtocolTenx):
@@ -804,7 +817,7 @@ class ProtocolTenx2(ProtocolTenx):
         read_seq = alignment.read.seq
         read_barcode = helpers.to_string(read_seq[:16])
         read_umi = helpers.to_string(read_seq[16:26])  # 10 bp UMI
-        return read_umi, read_barcode
+        return read_umi if len(read_seq) >= 26 else "", read_barcode
 
 
 def _sample_observation_id(protocol: Protocol, barcode: str, batch_idx: str | None) -> str:
@@ -869,7 +882,7 @@ class ProtocolSmartseq3(ProtocolSmartseq):
         read_seq = alignment.read.seq
         read_barcode = helpers.to_string(read_seq[:6])
         read_umi = helpers.to_string(read_seq[6:14])  # 8 bp UMI
-        return read_umi, read_barcode
+        return read_umi if len(read_seq) >= 14 else "", read_barcode
 
 
 class ProtocolStandardSmartseq3(ProtocolSmartseq):
@@ -880,6 +893,10 @@ class ProtocolStandardSmartseq3(ProtocolSmartseq):
     furthest toward the 3' end of the UTR is used for size estimation.
     No UMI deduplication is performed.
     """
+
+    def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
+        """Use the sample sheet identity when available."""
+        return _sample_observation_id(self, barcode, batch_idx)
 
     @property
     def has_umi(self) -> bool:
@@ -926,9 +943,9 @@ class ProtocolTruseq(ProtocolSmartseq):
     transcript). ``'forward'`` (sense) and ``'unstranded'`` (accept both) are
     also supported.
 
-    Works for single-end data and, transparently, for paired-end data: in
-    reverse/forward mode the sense-or-antisense filter keeps only the relevant
-    mate, so fragments are not double-counted.
+    For paired reads, R2 has the opposite strand convention from R1.
+    Both mates can supply aligned evidence. Use the distal eligible base
+    once per fragment and omit ambiguous assignments.
     """
 
     @property
@@ -938,8 +955,7 @@ class ProtocolTruseq(ProtocolSmartseq):
     @property
     def read_in_pair(self) -> str:
         # Single-end reads have no proper-pair flags, so accept any primary,
-        # non-duplicate alignment. For paired-end input the strand filter drops
-        # the wrong mate, so fragments are still counted once.
+        # non-duplicate alignment. The mapper groups both mates by fragment.
         return "any"
 
     def check_strand_matches(self, read_strand: str, utr_strand: str) -> bool:
@@ -1124,8 +1140,8 @@ class ProtocolCapseqSmartseq3(ProtocolCapseq):
         self._umi_pattern = re.compile(f"{self.umi_tag}([ACGTN]{{{self.umi_length}}})")
 
     def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
-        """CapSeq uses the BAM-derived sample name as identity directly."""
-        return barcode
+        """Use the sample sheet identity when available."""
+        return _sample_observation_id(self, barcode, batch_idx)
 
     def get_reads_identity(self, alignment: _PySamAdapter, **kwargs: str) -> tuple[str | None, str]:
         read_batch_id = kwargs.get("bam_name", "S")
@@ -1144,8 +1160,8 @@ class ProtocolCapseqSmartseq3ReadName(ProtocolCapseq):
     takes_umi_length = True
 
     def get_observation_id(self, barcode: str, batch_idx: str | None = None) -> str:
-        """CapSeq uses the BAM-derived sample name as identity directly."""
-        return barcode
+        """Use the sample sheet identity when available."""
+        return _sample_observation_id(self, barcode, batch_idx)
 
     def get_reads_identity(self, alignment: _PySamAdapter, **kwargs: str) -> tuple[str | None, str]:
         read_batch_id = kwargs.get("bam_name", "S")
