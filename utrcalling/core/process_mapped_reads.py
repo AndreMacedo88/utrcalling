@@ -26,12 +26,12 @@ def _split_and_then_join_unique(x: pd.Series) -> str:
     return "|".join(np.unique(split))
 
 
-def _compute_gene_offsets(df: pd.DataFrame) -> dict[str, int]:
+def _compute_gene_offsets(df: pd.DataFrame, utr_end: str = "three_prime") -> dict[str, int]:
     """Compute per-region offsets for UTR sizes within a single gene group.
 
-    The gene's regions are laid end to end on one axis in transcription order,
+    The regions are laid end to end moving away from the coding boundary,
     without the gaps between them: a region's offset is the axis position of
-    its 5' end. Overlapping regions share axis positions.
+    its proximal end. Overlapping regions share axis positions.
 
     Args:
         df: DataFrame subset for one gene, with columns start, end, strand, utr_name.
@@ -45,6 +45,8 @@ def _compute_gene_offsets(df: pd.DataFrame) -> dict[str, int]:
     strand = df["strand"].iloc[0]
     if strand not in ("+", "-"):
         raise ValueError(f"Strand {strand!r} of UTRs {list(df.utr_name)}: expected + or -")
+    if utr_end == "five_prime":
+        strand = "+" if strand == "-" else "-"
     if strand == "-":
         df = df.copy()
         df[["start", "end"]] = df[["end", "start"]]
@@ -73,7 +75,7 @@ def _compute_gene_offsets(df: pd.DataFrame) -> dict[str, int]:
                 if row.end > end:
                     end = row.end
             else:  # after a gap
-                left_over += end - start
+                left_over += end - start + 1
                 seen_utrs[utr_name] = left_over
                 start = row.start
                 end = row.end
@@ -87,7 +89,7 @@ def _compute_gene_offsets(df: pd.DataFrame) -> dict[str, int]:
                 if row.end < end:
                     end = row.end
             else:  # after a gap
-                left_over += start - end
+                left_over += start - end + 1
                 seen_utrs[utr_name] = left_over
                 start = row.start
                 end = row.end
@@ -141,7 +143,7 @@ def merge_samples_utr_sizes(
 
 
 def merge_utrs_per_gene(
-    utr_regions: pd.DataFrame, read_mappings: pd.DataFrame
+    utr_regions: pd.DataFrame, read_mappings: pd.DataFrame, utr_end: str = "three_prime"
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Merge per-UTR regions and read mappings up to gene level.
 
@@ -173,6 +175,8 @@ def merge_utrs_per_gene(
             "gene_name": _split_and_then_join_unique,
         }
     )
+    if "noncoding" in utr_regions_sorted:
+        utr_regions_per_gene["noncoding"] = grouped_regions["noncoding"].all()
     utr_regions_per_gene.index.name = "utr_name"
     utr_regions_per_gene["name"] = utr_regions_per_gene.index
 
@@ -182,7 +186,7 @@ def merge_utrs_per_gene(
     utr_name_to_gene: dict[str, str] = {}
     utr_sort_order: dict[str, int] = {}
     for gene_name, group in utr_regions_sorted.groupby("name"):
-        offset_map.update(_compute_gene_offsets(group))
+        offset_map.update(_compute_gene_offsets(group, utr_end))
         for un in group["utr_name"].values:
             utr_name_to_gene[un] = gene_name
 

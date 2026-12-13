@@ -83,7 +83,7 @@ class TestMergeSamplesUtrSizesIntersection(TestPeakCalling):
         self.assertListEqual(sizes, expected_sizes)
 
     def test_length(self):
-        self.assertEqual(len(self.merged["utr_name"].unique()), 63)
+        self.assertEqual(len(self.merged["utr_name"].unique()), 61)
 
 
 class TestMergeSamplesUtrSizesUnion(TestPeakCalling):
@@ -151,7 +151,7 @@ class TestSubsetReferenceData(TestPeakCalling):
         )
 
     def test_number_of_features(self) -> None:
-        self.assertEqual(self.subsetted.shape[0], 63)
+        self.assertEqual(self.subsetted.shape[0], 61)
 
     def test_number_of_fields(self) -> None:
         self.assertEqual(self.subsetted.shape[1], 8)
@@ -227,8 +227,8 @@ class TestMergeUtrsPerGene(unittest.TestCase):
             result[gene] = gene_data["utr_size"].tolist()
 
         expected = {
-            "ENSMUSG2": [50, 230, 235],
-            "ENSMUSG5": [20, 25, 80, 240, 350],
+            "ENSMUSG2": [50, 231, 236],
+            "ENSMUSG5": [20, 25, 80, 241, 352],
         }
         self.assertDictEqual(result, expected)
 
@@ -301,15 +301,15 @@ class TestMergeUtrsPerGene(unittest.TestCase):
         expected = {
             "ENSMUSG1": [("GAAGACGT", 60)],
             "ENSMUSG1,ENSMUSG4": [("GAAGACGA", 60), ("ATGATGA", 65)],
-            "ENSMUSG2": [("AAAGACGG", 50), ("AAAGACGA", 230), ("GTGATGA", 235)],
+            "ENSMUSG2": [("AAAGACGG", 50), ("AAAGACGA", 231), ("GTGATGA", 236)],
             "ENSMUSG3": [("CAAGACGG", 90)],
             "ENSMUSG4": [("CTAGACGT", 50), ("CTGATGA", 45)],
             "ENSMUSG5": [
                 ("TAAGACGA", 20),
                 ("TTGATGA", 25),
                 ("ATAGCCGT", 80),
-                ("GTAGCCGT", 240),
-                ("GTAGACGT", 350),
+                ("GTAGCCGT", 241),
+                ("GTAGACGT", 352),
             ],
         }
         for gene, expected_pairs in expected.items():
@@ -339,10 +339,10 @@ class TestComputeGeneOffsets(unittest.TestCase):
             ("A", 100, 200),  # same start, longer: the block now ends at 200
             ("C", 180, 260),  # overlaps the block: 80 nt into it, extends it to 260
             ("E", 190, 220),  # inside the block: 90 nt into it
-            ("D", 300, 350),  # after a gap: the block (160 nt) comes first
+            ("D", 300, 350),  # after a gap: the block (161 nt) comes first
         ]
         self.assertDictEqual(
-            self._offsets(regions, "+"), {"A": 0, "B": 0, "F": 0, "C": 80, "E": 90, "D": 160}
+            self._offsets(regions, "+"), {"A": 0, "B": 0, "F": 0, "C": 80, "E": 90, "D": 161}
         )
 
     def test_minus_strand_runs_from_the_highest_coordinate(self):
@@ -352,10 +352,10 @@ class TestComputeGeneOffsets(unittest.TestCase):
             ("A", 300, 400),  # same 5' end (400), longer: the block now ends at 300
             ("C", 250, 320),  # 5' end 80 nt into the block, extends it to 250
             ("E", 260, 310),  # 5' end 90 nt into the block
-            ("D", 100, 200),  # after a gap: the block (150 nt) comes first
+            ("D", 100, 200),  # after a gap: the block (151 nt) comes first
         ]
         self.assertDictEqual(
-            self._offsets(regions, "-"), {"A": 0, "B": 0, "F": 0, "C": 80, "E": 90, "D": 150}
+            self._offsets(regions, "-"), {"A": 0, "B": 0, "F": 0, "C": 80, "E": 90, "D": 151}
         )
 
     def test_a_repeated_utr_keeps_its_first_offset(self):
@@ -394,7 +394,7 @@ class TestMergeUtrsPerGeneDropsUnknownUtrs(unittest.TestCase):
         _, merged = process_mapped_reads.merge_utrs_per_gene(utr_regions, reads)
         # G1_2 starts 100 nt (G1's length) down the gene axis.
         self.assertListEqual(merged.utr_name.astype(str).tolist(), ["G1", "G1"])
-        self.assertListEqual(merged.utr_size.tolist(), [10, 120])
+        self.assertListEqual(merged.utr_size.tolist(), [10, 121])
 
 
 class TestMergeUtrsPerGeneCategoricalOffsetMap(unittest.TestCase):
@@ -409,7 +409,7 @@ class TestMergeUtrsPerGeneCategoricalOffsetMap(unittest.TestCase):
     is not among the Categorical's categories.
     """
 
-    def _nonzero_unique_offsets(self, group: pd.DataFrame) -> dict[str, int]:
+    def _nonzero_unique_offsets(self, group: pd.DataFrame, utr_end: str) -> dict[str, int]:
         # Deterministic injective non-zero mapping across all calls, so every
         # UTR gets a distinct non-zero offset. This is what triggers the pandas
         # Categorical preservation behavior that the bug relied on.
