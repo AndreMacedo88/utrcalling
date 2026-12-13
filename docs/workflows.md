@@ -16,13 +16,27 @@ utrcalling map-reads Mus_musculus.GRCm39.110.gtf.gz \
 
 # Count the sites from them (the same annotation table and --label-batches)
 utrcalling count intermediate/utr_reference_regions.parquet \
-    --utr-sizes-counts intermediate/UTR_sizes_counts_*.parquet \
+    --utr-sizes-counts intermediate/UTR_sizes_counts_[0-9]*.parquet \
     --annotations-file cells.csv \
     --protocol-platform 10x --protocol-version 3 \
     --out counts.h5ad
 ```
 
-`run --store-intermediate` (`-i`) keeps the same files.
+Use a fresh intermediate directory per run. For a single input, use
+`intermediate/UTR_sizes_counts.parquet`. With several inputs, `run -i`
+also saves a merged table. Supply it alone or list only the numbered tables.
+A wildcard that includes both copies counts a library twice in older versions.
+For a merged table, use its original `--batch-merge-method`. New tables
+record source BAM paths as hashes and check reference coordinates,
+protocol and cell selection. Path hashes cannot detect a duplicate BAM
+copied to a new location. Older tables can lack these checks and the
+candidate endpoints needed to reproduce a new stop. Remap affected data
+from the original BAM files in a clean directory.
+
+For comparisons, count the samples together and call peaks jointly.
+Concatenation requires unique observation IDs, compatible matrix types
+and matching reference origins. Combining separately fitted peaks can
+split a biological site even when coordinates are compatible.
 
 ## With Snakemake or Nextflow
 

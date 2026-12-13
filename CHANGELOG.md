@@ -13,34 +13,52 @@ a new major version can change results or require changes to your command lines.
   that end is a transcript's end. Annotations often put transcript ends a
   little inside the real ones, and these reads were left out (`outside_utr`).
   An extension never enters the exons of another gene (on either strand for
-  protocols that count reads of both) or another UTR, and stops where the read
-  ends stop: from the annotated end outwards, at the first stretch of more
-  than 20 nt without read ends over all the inputs (`--extension-gap`; `none`
-  counts every read end within N nt). The other end of each UTR stays, so UTR
-  sizes keep their meaning; sites in the extensions are longer than the
-  annotated UTR, marked in `.var["in_extension"]`, and numbered after the other
-  sites of their gene, so the annotated sites keep their names. Extending
-  never loses a molecule that the annotated UTRs count. `count` decides where
-  the extensions stop, over all the read mappings it is given.
-  Off by default: without it, every output is the same as before. On 23 bulk
-  5' libraries (capped reads, `--extend-utrs 500`), 6% more molecules: 12,511
-  5'UTRs reach a median of 32 nt upstream, and some recover most of their
-  reads (Sod1 15,183 to 91,158 molecules; H2ac23, whose annotated 5'UTR is 2 nt
-  long, 25 to 64,671). In 3' 10x data, 7% more molecules, from 3' ends a median
-  of 7 nt past the annotated 3' ends; the 3' ends further out, which the stop
-  leaves out, have a polyadenylation signal no more often than any stretch of
-  the genome.
+  protocols that count reads of both) or another UTR. From the annotated
+  end outwards, each successive supported position must be within 20 nt of
+  the previous one across the selected observations. `--extension-gap none`
+  skips this check. The other end of each UTR stays fixed. Sites in the
+  extensions have sizes above the
+  annotated maximum and are marked in `.var["in_extension"]`. The option
+  is off by default. Count all inputs together so that the extension stops
+  and peak positions are comparable.
 - **`--include-noncoding` (`run`, `map-reads`)**: count the ends of non-coding
   genes, which have no UTRs: the first exon of each non-coding transcript for
   5' protocols, its last exon for 3' protocols, as if it were a UTR
   (`.var["noncoding"]`). lncRNAs by default, other biotypes with
   `--noncoding-biotypes`; exons that overlap a coding gene's are left out.
-  On the same 23 libraries, 10,946 sites of non-coding genes with 1.6
-  million molecules (2% of all), such as the start sites of Malat1 and Gas5.
 - Count matrices record `extend_utrs`, `extension_gap` and
   `noncoding_biotypes` in `.uns["utrcalling"]`, and their UTRs' `extension` in
   the `.var`; the mapping summary gains `molecules_after_extension_stop`, the
   molecules left where the extensions stop.
+
+### Fixed
+
+- Count tied fits in exact permutation tests and report unsupported
+  contrasts as unestimable. Repeat affected tests and multiple-testing
+  correction. Small samples now trigger a warning about the chi-squared
+  approximation.
+- Select the UTR feature from the protocol. Enforce interval bounds and
+  aligned overlap, resolve competing fragments, use the correct mate
+  strand, and keep eligible UMI endpoints through the extension stop.
+  Excluded cells cannot bridge a gap. Gene-level sizes use full block
+  lengths in the direction of the measured end.
+- Resolve cell identity before UMI deduplication, separate independent
+  10x libraries and retain bulk annotations. Tied read counts cannot
+  establish a UMI sequencing error.
+- Check BAM indexes, contig overlap, annotation features, mapping inputs
+  and matrix compatibility. Derive intersections from retained molecules.
+  Refuse fractional counts for peak calling and exclude empty groups from
+  support. Apply the documented site frequency cutoff and use consistent
+  PAS distances on soft-masked genomes.
+- Handle pseudobulk identifiers in mean sizes. Reduce memory for sparse
+  summaries and time spent counting sites and evaluating deep Gaussian
+  densities.
+
+**Migration.** These fixes can change counts even with extension off.
+Remap affected paired, barcode-corrected, end-specific or extended data
+from BAM, then count together and refit peaks. Keep intermediate files
+from different releases separate. For valid counts affected only by the
+exact-test issue, start again at site-usage testing.
 
 ## [5.5.0] - 2026-12-07
 

@@ -37,12 +37,36 @@ rather than the names:
 | `chrom`, `start`, `end`, `strand` | The UTR in the genome (1-based, inclusive) |
 | `transcript_id` | The transcripts whose UTRs make it |
 | `bandwidth` | The UTR's bandwidth, when a rule (`-b scott`) set it |
+| `annotated_max_size` | With `--extend-utrs`, the maximum local size before extension, in the protocol's coordinates |
 | `extension`, `in_extension` | With `--extend-utrs`: how many nt the UTR reaches past its annotated end (`start` and `end` include them), and whether the site lies there |
 | `noncoding` | With `--include-noncoding`: whether the UTR is the end exon of a non-coding gene |
 
 A UTR is a stretch of the genome where the annotation's UTRs of one strand
 overlap. A UTR spliced into several exons is several UTRs here (`gene`,
 `gene_2`, ...).
+
+### Reading coordinates
+
+For a UTR of length L, `start` and `end` are 1-based inclusive. To locate
+a site of size s in genomic coordinates, use the following conversions.
+
+| End measured | Sizes in the interval | Plus strand | Minus strand |
+| --- | --- | --- | --- |
+| 3' | offsets 0 through L − 1 | start + s | end − s |
+| 5' | lengths 1 through L | end − s + 1 | start + s − 1 |
+
+The 3' size filter drops offsets 0 and 1. The 5' protocol applies no such
+filter. For example, on a plus-strand 3' UTR spanning 1001 through 1100,
+size 99 is the last annotated base. Size 100 needs an extension of at
+least 1 nt. For a noncoding terminal exon, the opposite end of the exon
+provides the local origin.
+
+At `-s gene`, sizes order sites across the union of a gene's UTR blocks,
+starting at the coding side and adding each preceding block's inclusive
+length. Alternative exons and coding boundaries can make this order
+different from any one transcript's spliced lengths. Use `-s utr` for
+genomic positions and local extension flags. Count samples together so
+they share the same blocks and offsets.
 
 ### How each matrix was made
 
@@ -61,6 +85,10 @@ of `-b optimize`), how far the UTRs reached past their annotated ends
 (`extend_utrs` and `extension_gap`, with `--extend-utrs`), the non-coding
 transcripts added (`noncoding_biotypes`, with `--include-noncoding`), how cells were summed into units (`pseudobulk_by`,
 `pseudobulk_bins`) and the mapping summary. The `qc` commands read it.
+For `standard_10x`, `standard_smartseq`, `truseq` and `bulk_pe`,
+`site_evidence = fragment_end` identifies sites inferred from fragmented
+RNA. Check these against independent end measurements before interpreting
+them as cleavage sites.
 
 ```python
 sites.uns["utrcalling"]["commands"]
@@ -80,13 +108,15 @@ molecules it kept:
 | --- | --- |
 | `alignments` | Alignments in the UTR regions (one overlapping two UTRs counts twice) |
 | `unmapped`, `other_mate`, `not_proper_pair` | Skipped: unmapped, the mate the protocol does not use, or not in a proper pair |
-| `duplicate_flag`, `secondary` | Skipped: marked as duplicates in the BAM file, or not the primary alignment |
+| `duplicate_flag`, `secondary` | Skipped alignments marked as duplicates or secondary |
+| `supplementary`, `failed_qc` | Skipped supplementary alignments and records failing vendor QC |
+| `ambiguous_fragments` | Distinct fragments excluded because they support competing targets, counted once per read group and query name in a BAM |
 | `wrong_strand`, `no_aligned_bases`, `outside_utr` | Skipped: on the strand the protocol excludes, without aligned bases, or with their UTR end outside the UTR |
 | `no_barcode`, `no_umi` | Skipped: without a cell barcode, or without a UMI the protocol can read (only A, C, G, T and N, and `--umi-length` nt long) |
 | `reads` | Kept, each at a UTR size (`clamped_to_utr_end` of them placed at the UTR's end) |
 | `molecules` | Left after removing UMI duplicates (see `--dedup-strategy`) and UMI errors (`--umi-error-correction`), or the second mate of each fragment |
 | `molecules_after_merge` | After merging the samples (`-m intersection` keeps the UTRs all samples have) |
-| `molecules_after_extension_stop` | With `--extend-utrs`: within the UTR extensions where the read ends stop (molecules with reads inside the annotated UTR stay, and protocols that place reads past a UTR's end at its end keep them all) |
+| `molecules_after_extension_stop` | With a distance cutoff, molecules retained after cell selection and stopping, including the final intersection if requested |
 | `molecules_after_size_filter` | After removing UTR sizes below 2 (3' protocols) |
 | `molecules_in_cell_list` | In the cells of the annotation file (10x) |
 | `molecules_counted` | In the count matrix |

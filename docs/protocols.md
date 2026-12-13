@@ -18,11 +18,29 @@ sequencing protocol, given with `--protocol-platform` (`-p`) and
 | `smart-seq_cap` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | One BAM per sample. The UMI: the 8 nt (`--umi-length`) after the tag `ATTGCGCAATG`. |
 | `smart-seq_cap-readname` | 5' Cap-seq with Smart-seq3 | Read 1 | Yes | keep first | UMIs at the end of the read names, `<read id>_<UMI>`, 8 nt long (`--umi-length`). |
 | `bulk_5prime` | Bulk 5' libraries, such as Cap-seq, with UMIs in the read names | Read 1 | Yes | position | One BAM per sample, paired-end, read 1 starting at the RNA's 5' end. The UMI at the end of the read name, `<read id>_<UMI>`, as `umi_tools extract` writes it, of any length (or `--umi-length`). Duplicates are removed per 5' end (see below). |
-| `truseq` | Stranded bulk RNA-seq (TruSeq Stranded mRNA) | Any | No | none | One BAM per sample, single- or paired-end. `--strandedness` `reverse` (default, right for dUTP libraries), `forward` or `unstranded`. |
+| `truseq` | Stranded bulk RNA-seq (TruSeq Stranded mRNA) | Any | No | one count per pair | One BAM per sample, single- or paired-end. `--strandedness` `reverse` (default, right for dUTP libraries), `forward` or `unstranded`. |
 | `bulk_pe` | Unstranded paired-end bulk RNA-seq (TruSeq RNA v2) | Any | No | fragment | One BAM per sample. Counts each fragment once, at its base furthest toward the polyA, which reaches further into the UTR than one mate. |
 
 `--protocol-version` is 3 by default; `5prime10x` needs 1, and the bulk
 protocols take any.
+
+### Which alignments count
+
+Reads must have aligned bases in the region. Skipped reference bases in a
+splice junction do not count as overlap. Secondary, supplementary,
+QC-failed, unmapped and duplicate-flagged alignments are excluded. For
+`standard_10x`, `keep_max` chooses among surviving alignments of a cell
+and UMI. Removing duplicate flags can change the selected end. For
+`5prime10x` the BAM must contain aligned R1s from proper pairs. A BAM
+with only R2 alignments cannot locate the captured 5' starts.
+
+For paired `truseq`, strandedness describes R1. R2 has the opposite
+relationship to the RNA. The most distal eligible aligned end of the pair
+counts once. For `bulk_pe`, proper pairs on the same reference use the
+outer fragment coordinate when the template length is available. Both
+protocols use the read group and query name to identify fragments and
+exclude fragments assigned to competing targets. `standard_smartseq`
+counts individual accepted reads, so a pair can contribute twice.
 
 ### UMIs and duplicates
 
@@ -82,6 +100,7 @@ two explanations, with models fitted on each BAM file:
   used (synthesised random bases are uneven: each position's base frequencies
   are measured), and it has this many reads.
 
+Equally supported neighbours provide no evidence for correcting each other.
 Each UMI gets the chance that it is a molecule; UMIs with more than 10 reads,
 or no neighbour with more reads, are molecules. Each 5' end keeps the round(sum
 of the chances) UMIs most likely to be molecules, so that counts stay whole
@@ -97,18 +116,19 @@ with thousands of molecules: at 5,000 distinct 8-nt UMIs, about 4% of the
 molecules are missing, more when the UMI bases are uneven, and more with
 shorter UMIs. Correcting it would give fractions of molecules.
 
-The standard protocols (`standard_10x`, `standard_smartseq`, and the bulk
-ones) do not read the UTR's end directly: their reads stop somewhere in the
-UTR, and the read's furthest base estimates how far the molecule reaches.
+For `standard_10x`, `standard_smartseq`, `truseq` and `bulk_pe`, reads can
+stop anywhere in the UTR. The most distal aligned base estimates how far
+the molecule reaches.
 Their sites spread over many more nt than those of 3'-end protocols: give
 them a wider bandwidth than the default of 12 (see [](peak-calling.md)).
 
 ## Input files
 
-1. **A GTF annotation** of the genome, plain or gzipped, such as Ensembl's or
-   Cell Ranger's. utrcalling takes its UTRs (`--feature three_prime_utr`, the
-   default, or `five_prime_utr`) and merges the overlapping ones of each
-   strand into the UTRs it maps reads to.
+1. **A GTF annotation** of the genome, plain or gzipped. The protocol
+   selects `three_prime_utr` or `five_prime_utr`. Use explicit feature rows
+   with `gene_id` and `transcript_id`. Generic `UTR` rows do not identify
+   the measured end. Extension and noncoding analysis also require exon
+   rows. Overlapping UTRs on each strand are merged before mapping.
 2. **BAM files** of the reads aligned to the same genome, sorted by
    coordinate and indexed (a `.bai` next to each). For `standard_10x`, Cell
    Ranger's `possorted_genome_bam.bam`.
@@ -133,13 +153,29 @@ utrcalling finds its columns by their names, in any case:
   `--label-batches true`, each barcode or sample ID gets its batch appended
   (`AAACCTGAGAAACCAT-1`), so barcodes that recur across batches stay apart.
 
+For 10x libraries, prefer a `sample_id` matching a unique BAM path in
+addition to `barcode` and `batch`. When each sample has one batch, this
+lets the BAMs be supplied in either order. Without a sample identifier,
+supply one BAM per batch in order of first appearance in the sheet.
+Integer batches retain their numbers. Other labels are numbered from 1
+in order of appearance.
+
+For independent single-well Cell Ranger runs, a local `-1` on each CB is
+replaced by the batch suffix when labelling. For an aggregated multi-well
+BAM, supply it alone and keep the original GEM-well suffixes in the sheet
+(use `--label-batches false` to preserve them directly). Corrected CB tags
+use exact matching. For raw sequence barcodes, a single substitution can
+be rescued only if exactly one listed barcode matches in the same batch.
+This happens before collapsing UMIs. Check the retained cells against the
+sheet before comparing conditions.
+
 For example, for 10x data of two samples, one BAM file each:
 
 ```text
-barcode,batch,genotype
-AAACCTGAGAAACCAT,1,wild-type
-AAACCTGAGAAACCGC,1,wild-type
-AAACCTGAGAAACCAT,2,knock-out
+barcode,batch,sample_id,genotype
+AAACCTGAGAAACCAT,1,sample1,wild-type
+AAACCTGAGAAACCGC,1,sample1,wild-type
+AAACCTGAGAAACCAT,2,sample2,knock-out
 ```
 
 and for bulk RNA-seq:
@@ -178,23 +214,23 @@ maps to the annotated UTRs, as before.
 - **What stops it.** An exon of another gene on the same strand (on either
   strand for protocols that count reads of both, such as `bulk_pe`), another
   UTR region (so regions never merge, and the annotated ones keep their names
-  and sizes), or the chromosome's end. For 3' protocols it stops 1 nt earlier,
-  because utrcalling counts a read that ends 1 nt past a 3' end. For protocols
-  that count both strands, the extensions of convergent genes share the room
-  between their 3' ends, half each, so that no read counts twice. The exons of
+  and sizes), or the chromosome's end. For protocols that count both
+  strands, the extensions of convergent genes share the space between
+  their 3' ends, half each. The exons of
   the UTR's own gene do not stop it: a non-coding isoform that starts further
   upstream shows that the gene is transcribed there.
 - **Where it stops.** Where the read ends stop continuing the UTR's end: from
   the annotated end outwards, as long as the next position with read ends,
-  pooled over all the input files, is at most 20 nt away
+  pooled over the selected cells of all inputs, is at most 20 nt away
   (`--extension-gap`). It takes in the sites that the annotation cuts through
   or just misses, and leaves out the scattered ends further out.
-  `--extension-gap none` counts every read end within N nt instead. A
-  molecule is never lost by extending: protocols that keep one molecule per
-  UMI in a UTR (`10x`, `smartseq`, `smart-seq_cap`, `standard_10x`...) count a
-  molecule whose chosen read lies past the stop by its reads inside the
-  annotated UTR, as without the extension, and protocols that place reads past
-  a UTR's end at its end (`bulk_pe`) place them at the stop.
+  `--extension-gap none` skips this distance check. Distinct candidate
+  ends from the same UMI can support a continuous stretch. The molecule
+  contributes once at the preferred eligible end under `keep_first` or
+  `keep_max`. For `bulk_pe` an overrun can be placed at the stop only
+  when a mate has aligned bases inside the retained interval. A clipped
+  endpoint cannot establish its own stop. With `-m intersection`, every
+  input must still have a retained molecule in that UTR.
 
 ```bash
 # Bulk 5' libraries: 5'UTRs reaching up to 500 nt upstream, where the 5' ends go
@@ -202,15 +238,18 @@ utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv \
     -p bulk_5prime --umi-length 8 -f five_prime_utr --extend-utrs 500 -r -o tss.h5ad
 ```
 
-Why a gap, and not a fixed length: past the first few dozen nt, read ends are
-often something else.
+The following measurements motivated the default gap. They come from
+the original development runs, before the alignment and coordinate
+corrections. They illustrate how the assays differ. Recheck the gap on
+your own libraries, especially when depth varies.
 
 - **3' data** (10x, two mouse SVZ libraries, chromosomes 11 and 19): of the 3'
   ends up to 50 nt past the annotated 3' ends, 43% have a polyadenylation
   signal (AATAAA or ATTAAA) 10 to 35 nt upstream, against 69% inside the
   UTRs. Further out, 9 to 12%, about what any stretch of the genome has: they
-  are not polyadenylation sites. With a gap of 20 nt, the extensions take in
-  98% of the first and almost none of the second (a median of 7 nt).
+  show little evidence of enrichment for this motif. With a gap of 20 nt,
+  the extensions take in 98% of the first and almost none of the second
+  (a median of 7 nt).
 - **5' data** (capped reads, 23 libraries): the extensions take in 91% of the
   5' ends up to 2 kb upstream, a median of 32 nt. What they leave out are
   separate start sites further upstream. Their reads often reach the annotated
@@ -235,8 +274,8 @@ each extension stops, over all the read mappings it is given: give `count`
 all the samples at once, and the protocol given to `map-reads`. `process
 concatenate` gives each UTR the furthest extension of the matrices it joins.
 
-Recommended for 5'- and 3'-end data (`bulk_5prime`, `smart-seq_cap`, `10x`,
-`5prime10x`): `--extend-utrs 500`. The read ends of full-length protocols
+For 5'- and 3'-end data (`bulk_5prime`, `smart-seq_cap`, `10x`,
+`5prime10x`), compare the annotated regions with `--extend-utrs 500`. The read ends of full-length protocols
 (`standard_*`, `truseq`, `bulk_pe`) cover the whole transcript, so there the
 stop follows the reads' coverage instead, read-through included: use it with
 care.
@@ -311,7 +350,7 @@ The options that matter most:
 
 | Option | Description |
 | --- | --- |
-| `--feature / -f` | UTR type: `three_prime_utr` (default) or `five_prime_utr`. |
+| `--feature / -f` | UTR type, selected from the protocol by default. |
 | `--extend-utrs`, `--extension-gap` | Let UTRs reach up to N nt past their annotated end, where the read ends go (see [UTRs past their annotated ends](#utrs-past-their-annotated-ends)). |
 | `--include-noncoding`, `--noncoding-biotypes` | Count the ends of non-coding genes too (see [Non-coding genes](#non-coding-genes)). |
 | `--summarization-level / -s` | `utr` (default), or `gene` to join the UTRs of each gene. |
