@@ -92,11 +92,11 @@ class TestRankedNeighbourReads(unittest.TestCase):
         self.assertListEqual(above_sum.tolist(), [0, 50])
         self.assertListEqual(above_max.tolist(), [0, 50])
 
-    def test_ties_go_to_the_smaller_umi(self):
-        # Of two UMIs with equal reads, only the larger one can be an error.
+    def test_no_evidence_for_correction_when_support_is_tied(self):
+        # Neither of two equally supported UMIs is evidence against the other.
         keys = np.sort(_keys([0, 0], [uc.encode_umi("AAAA"), uc.encode_umi("AAAT")], 4))
         above_sum, _ = uc.ranked_neighbour_reads(keys, np.array([7, 7]), 4)
-        self.assertListEqual(above_sum.tolist(), [0, 7])
+        self.assertListEqual(above_sum.tolist(), [0, 0])
 
     def test_sums_and_maxima_of_several_neighbours(self):
         umis = [uc.encode_umi(u) for u in ("AAAA", "AAAC", "CAAA", "ACAA")]

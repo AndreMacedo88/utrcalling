@@ -162,8 +162,7 @@ def ranked_neighbour_reads(
     """Per UMI, the summed and the largest reads of its higher-ranked one-base neighbours.
 
     Neighbours are UMIs of the same 5' end. One ranks above a UMI if it has
-    more reads, or as many and a smaller value: of two UMIs with equal reads,
-    only one can be an error of the other.
+    strictly more reads. The nucleotide ordering conveys no evidence of an error.
 
     Args:
         keys: Sorted unique keys, ``site << 2 * umi_length | UMI``.
@@ -180,7 +179,7 @@ def ranked_neighbour_reads(
             index = np.minimum(np.searchsorted(keys, other), len(keys) - 1)
             found = keys[index] == other
             other_reads = reads[index]
-            above = found & ((other_reads > reads) | ((other_reads == reads) & (other < keys)))
+            above = found & (other_reads > reads)
             above_reads = np.where(above, other_reads, 0)
             above_sum += above_reads
             np.maximum(above_max, above_reads, out=above_max)
