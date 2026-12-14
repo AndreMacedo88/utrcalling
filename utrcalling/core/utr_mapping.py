@@ -311,9 +311,9 @@ def _process_interval_batch(
     if isinstance(protocol, ProtocolSmartseq3) and whitelist is not None:
         # A modified Smart-seq BAM represents one sample, even when the
         # annotation table lists other samples from the same sequencing batch.
-        sample = (protocol.sample_names or {}).get(bam_path)
-        if sample is None:
+        if protocol.sample_names is None or bam_path not in protocol.sample_names:
             raise ValueError(f"No sample_id matches the Smart-seq BAM {bam_path}.")
+        sample = protocol.sample_names[bam_path]
         rows = protocol.annotations
         expected_barcode = rows.loc[
             rows[protocol._get_sample_column()].astype(str) == sample, protocol.barcode_column_name
