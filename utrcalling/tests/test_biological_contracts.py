@@ -200,6 +200,51 @@ class MappingContracts(unittest.TestCase):
         frame.to_parquet("legacy.parquet")
         self.assertEqual(cli(args + "legacy.parquet").X.sum(), 1)
 
+    def test_gene_intersection_uses_the_gene_axis(self) -> None:
+        """Both inputs have the same valid site in the second UTR block."""
+        gtf = region() + region(2001, 2100)
+        for sample in ["S1", "S2"]:
+            bam([aln("a", 1073, 16, cigar="28M900N2M")], sample)
+        for mode in ("union", "intersection"):
+            with self.subTest(mode=mode):
+                data = run(
+                    gtf,
+                    "truseq",
+                    "-s gene -m " + mode,
+                    inputs="S1.bam S2.bam",
+                    csv="sample_id\nS1\nS2\n",
+                )
+                self.assertEqual(data.var.utr_size.to_list(), [101])
+                self.assertEqual(data.X.toarray().tolist(), [[1], [1]])
+
+    def test_minus_strand_junction_survives_recount_and_extension_stop(self):
+        gtf = region(strand="-") + region(2001, 2100, strand="-")
+        for sample in ["S1", "S2"]:
+            bam([aln("a", 1099, 0, cigar="2M900N28M")], sample)
+        data = run(
+            gtf,
+            "truseq",
+            "-s gene -m intersection -i " + EXT,
+            inputs="S1.bam S2.bam",
+            csv="sample_id\nS1\nS2\n",
+        )
+        replay = cli(
+            "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts_merged_intersection.parquet -A a.csv -p truseq -s gene -m intersection"
+        )
+        for result in (data, replay):
+            self.assertEqual(result.var.utr_size.to_list(), [101])
+            self.assertEqual(result.X.toarray().tolist(), [[1], [1]])
+
+    def test_gene_intersection_requires_eligible_reads_in_the_same_block(self):
+        gtf = region() + region(2001, 2100)
+        # Both inputs have a first-block read. Only S1 passes the size filter
+        # there. S2's extra later-block read must not rescue the first block.
+        bam([aln("long", 1030)], "S1")
+        bam([aln("short", 1001, cigar="2M28S"), aln("later", 2030)], "S2")
+        args = dict(inputs="S1.bam S2.bam", csv="sample_id\nS1\nS2\n")
+        self.assertEqual(run(gtf, options="-s gene -m union", **args).X.sum(), 2)
+        self.assertEqual(run(gtf, options="-s gene -m intersection", **args).X.sum(), 0)
+
     def test_exact_distal_boundary_on_both_strands(self):
         for strand in ("+", "-"):
 

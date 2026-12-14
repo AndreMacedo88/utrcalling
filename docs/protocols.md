@@ -239,7 +239,10 @@ maps to the annotated UTRs, as before.
   `keep_max`. For `bulk_pe` an overrun can be placed at the stop only
   when a mate has aligned bases inside the retained interval. A clipped
   endpoint cannot establish its own stop. With `-m intersection`, every
-  input must still have a retained molecule in that UTR.
+  input must still have a retained molecule in that UTR. With `-s gene`,
+  the size filter uses the position along the gene. A read ending near
+  the start of a later block can therefore qualify. The same UTR block
+  must have support across inputs.
 
 ```bash
 # Bulk 5' libraries: 5'UTRs reaching up to 500 nt upstream, where the 5' ends go

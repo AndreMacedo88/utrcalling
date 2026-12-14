@@ -262,6 +262,11 @@ def merge_utrs_per_gene(
             "utr_size": new_sizes[order],
         }
     )
+    # Intersection still requires the same block in each input. Keep its
+    # categorical codes alongside the gene coordinates only for that mode.
+    if "input_number" in read_mappings:
+        result["input_number"] = read_mappings["input_number"].to_numpy()[keep][order]
+        result["source_utr"] = utr_cat[keep][order]
     result["observation_id"] = pd.Categorical(result["observation_id"])
     result = result.reset_index(drop=True)
 

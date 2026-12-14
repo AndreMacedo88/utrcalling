@@ -120,6 +120,7 @@ def count_sites(
     else:
         read_mappings = frames[0]
     merged = len(read_mappings)
+    expected = read_mappings.attrs.get("input_count", len(frames))
     # The UTRs' extensions (--extend-utrs) stop where the read ends of all the
     # inputs stop continuing the UTRs' ends, unless they count every end.
     gap = reference_settings.get("extension_gap")
@@ -135,15 +136,6 @@ def count_sites(
             gap,
             clamp=protocol_.clamp_out_of_bounds,
         )
-    if "input_number" in read_mappings:
-        expected = read_mappings.attrs.get("input_count", len(frames))
-        eligible = protocol_.filter_utr_sizes(read_mappings)
-        if protocol_.barcode_whitelist is not None:
-            eligible = eligible[eligible["observation_id"].isin(protocol_.barcode_whitelist)]
-        presence = eligible.groupby("utr_name", observed=True)["input_number"].nunique()
-        read_mappings = eligible[
-            eligible["utr_name"].isin(presence.index[presence == expected])
-        ].drop(columns="input_number")
     if summarization_level.lower() != "utr":
         logger.info(f"Collapsing UTR size information to {summarization_level}-level")
         utr_reference_regions, read_mappings = core.merge_utrs_per_feature(
@@ -152,6 +144,17 @@ def count_sites(
             level=summarization_level,
             utr_end=protocol_.utr_end,
         )
+    if "input_number" in read_mappings:
+        # A local size of 0 or 1 can be a valid gene-level endpoint in a
+        # later block. Apply the same size rule as counting, on the same axis.
+        eligible = protocol_.filter_utr_sizes(read_mappings)
+        if protocol_.barcode_whitelist is not None:
+            eligible = eligible[eligible["observation_id"].isin(protocol_.barcode_whitelist)]
+        block = "source_utr" if "source_utr" in eligible else "utr_name"
+        presence = eligible.groupby(block, observed=True)["input_number"].nunique()
+        read_mappings = eligible[
+            eligible[block].isin(presence.index[presence == expected])
+        ].drop(columns=["input_number", "source_utr"], errors="ignore")
     counting = {"molecules_after_merge": len(read_mappings)}
     if isinstance(gap, int):
         counting = {
