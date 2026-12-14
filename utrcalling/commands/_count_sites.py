@@ -152,9 +152,9 @@ def count_sites(
             eligible = eligible[eligible["observation_id"].isin(protocol_.barcode_whitelist)]
         block = "source_utr" if "source_utr" in eligible else "utr_name"
         presence = eligible.groupby(block, observed=True)["input_number"].nunique()
-        read_mappings = eligible[
-            eligible[block].isin(presence.index[presence == expected])
-        ].drop(columns=["input_number", "source_utr"], errors="ignore")
+        read_mappings = eligible[eligible[block].isin(presence.index[presence == expected])].drop(
+            columns=["input_number", "source_utr"], errors="ignore"
+        )
     counting = {"molecules_after_merge": len(read_mappings)}
     if isinstance(gap, int):
         counting = {
