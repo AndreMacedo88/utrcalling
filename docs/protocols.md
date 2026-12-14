@@ -127,11 +127,14 @@ them a wider bandwidth than the default of 12 (see [](peak-calling.md)).
 1. **A GTF annotation** of the genome, plain or gzipped. The protocol
    selects `three_prime_utr` or `five_prime_utr`. Use explicit feature rows
    with `gene_id` and `transcript_id`. Generic `UTR` rows do not identify
-   the measured end. Extension and noncoding analysis also require exon
+   the measured end and are rejected even with `-f UTR`. Extension and
+   noncoding analysis also require exon
    rows. Overlapping UTRs on each strand are merged before mapping.
 2. **BAM files** of the reads aligned to the same genome, sorted by
    coordinate and indexed (a `.bai` next to each). For `standard_10x`, Cell
-   Ranger's `possorted_genome_bam.bam`.
+   Ranger's `possorted_genome_bam.bam`. Read-based endpoints use the
+   outermost aligned read base on the measured side. A terminal deletion
+   or skipped stretch contributes no read bases.
 3. **An annotation table** (CSV) of the cells or samples, `--annotations-file`
    (`-A`). Its other columns go to the count matrix's `.obs`, for example a
    treatment to filter sites by later.

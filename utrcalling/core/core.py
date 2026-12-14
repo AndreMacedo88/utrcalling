@@ -75,6 +75,11 @@ def prepare_utr_reference_regions(
     Returns:
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
     """
+    if feature.casefold() == "utr":
+        raise ValueError(
+            "Generic UTR rows do not identify the measured end. Supply explicit "
+            "three_prime_utr or five_prime_utr annotations."
+        )
     utr = utr_reference.read_gtf(gtf, feature)
     if utr.empty:
         raise ValueError(

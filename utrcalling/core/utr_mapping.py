@@ -441,6 +441,13 @@ def _process_interval_batch(
                         aln.is_reverse,
                         iv_strand,
                     )
+                    # Reference spans can end in D or N. Only materialize the
+                    # aligned blocks when the chosen end lacks a read base.
+                    if not aln.get_overlap(read_pos, read_pos + 1):
+                        blocks = aln.get_blocks()
+                        read_pos = get_read_pos(
+                            blocks[0][0], blocks[-1][1] - 1, aln.is_reverse, iv_strand
+                        )
                 unclipped = read_pos
                 # Position bounds check. Fragment-positioned protocols clamp
                 # onto the UTR's distal boundary instead of dropping, so that

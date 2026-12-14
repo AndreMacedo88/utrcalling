@@ -245,6 +245,35 @@ class MappingContracts(unittest.TestCase):
         self.assertEqual(run(gtf, options="-s gene -m union", **args).X.sum(), 2)
         self.assertEqual(run(gtf, options="-s gene -m intersection", **args).X.sum(), 0)
 
+    def test_untyped_utr_requires_end_classification(self) -> None:
+        """Spelling out the generic feature must not bypass end validation."""
+        bam([aln("a", 1040)])
+        with self.assertRaises((ValueError, SystemExit)):
+            run(region(f="UTR"), "truseq", "-f UTR")
+
+    def test_terminal_deletion_is_not_a_read_base(self) -> None:
+        """Aligned bases end at 1069, five bases before the end of the CIGAR span."""
+        bam([aln("a", 1040, cigar="30M5D")])
+        data = run(region())
+        self.assertEqual(data.var.utr_size.to_list(), [68])
+
+    def test_leading_gap_on_minus_strand_and_gapped_alignment(self):
+        for cigar in ["5D30M", "3S5N27M", "5D15M5D15M"]:
+            with self.subTest(cigar=cigar):
+                bam([aln("a", 1040, flag=0, cigar=cigar)])
+                site = run(region(strand="-"))
+                self.assertEqual(site.var.utr_size.to_list(), [55])
+        # A terminal reference gap cannot support a site past the annotation.
+        bam([aln("b", 1071, cigar="30M5N")])
+        site = run(region(), options=EXT)
+        self.assertEqual(site.var.utr_size.to_list(), [99])
+        self.assertEqual(site.var.extension.to_list(), [0])
+
+    def test_generic_utr_also_rejected_for_five_prime(self):
+        bam(pair("a", 1040, 1090))
+        with self.assertRaisesRegex(ValueError, "Generic UTR rows"):
+            run(region(f="utr"), "bulk_5prime", "-f utr")
+
     def test_exact_distal_boundary_on_both_strands(self):
         for strand in ("+", "-"):
 
