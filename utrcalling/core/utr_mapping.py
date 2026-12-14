@@ -30,7 +30,7 @@ from utrcalling.core.helpers import (
 
 # general tools
 from utrcalling.core.module_log import module_logger
-from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolTruseq
+from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolSmartseq3, ProtocolTruseq
 from utrcalling.core.utr_extension import ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED
 
 if TYPE_CHECKING:
@@ -57,6 +57,7 @@ MAPPING_STEPS = (
     "no_aligned_bases",
     "outside_utr",
     "no_barcode",
+    "sample_barcode_mismatch",
     "no_umi",
     "reads",
     "clamped_to_utr_end",
@@ -306,6 +307,17 @@ def _process_interval_batch(
         set(whitelist) if whitelist is not None and not protocol._reads_have_batch_suffix else set()
     )
     resolved: dict[str, str] = {}
+    expected_barcode = None
+    if isinstance(protocol, ProtocolSmartseq3) and whitelist is not None:
+        # A modified Smart-seq BAM represents one sample, even when the
+        # annotation table lists other samples from the same sequencing batch.
+        sample = (protocol.sample_names or {}).get(bam_path)
+        if sample is None:
+            raise ValueError(f"No sample_id matches the Smart-seq BAM {bam_path}.")
+        rows = protocol.annotations
+        expected_barcode = rows.loc[
+            rows[protocol._get_sample_column()].astype(str) == sample, protocol.barcode_column_name
+        ].item()
     get_read_pos = protocol.get_read_position
     get_frag_pos = protocol.get_fragment_position
     has_umi = protocol.has_umi
@@ -460,12 +472,6 @@ def _process_interval_batch(
                 if not read_barcode:
                     mapping_stats["no_barcode"] += 1
                     continue
-                if has_umi:
-                    if not read_umi:
-                        mapping_stats["no_umi"] += 1
-                        continue
-                    read_umis.append(read_umi)
-                utr_size = get_utr_size(read_pos, interval)
                 observation_id = get_obs_id(read_barcode, batch_idx)
                 if allowed:
                     if observation_id not in resolved:
@@ -473,6 +479,17 @@ def _process_interval_batch(
                             observation_id, allowed
                         )
                     observation_id = resolved[observation_id]
+                # Check uniqueness against the full batch first. Restricting
+                # rescue to one key could turn a neighbour's exact tag into ours.
+                if expected_barcode is not None and observation_id != expected_barcode:
+                    mapping_stats["sample_barcode_mismatch"] += 1
+                    continue
+                if has_umi:
+                    if not read_umi:
+                        mapping_stats["no_umi"] += 1
+                        continue
+                    read_umis.append(read_umi)
+                utr_size = get_utr_size(read_pos, interval)
                 if dedup_fragments or (paired_library and aln.is_paired):
                     key = (
                         (str(aln.get_tag("RG")) if aln.has_tag("RG") else "")

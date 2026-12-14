@@ -38,7 +38,7 @@ from utrcalling.core import (
     utr_reference,
 )
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
-from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolTenx
+from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolSmartseq3, ProtocolTenx
 from utrcalling.core.utr_mapping import _IntervalData
 
 if TYPE_CHECKING:
@@ -415,7 +415,9 @@ def filter_mapped_reads(
     )
     filtered = protocol.filter_utr_sizes(utr_sizes_counts, threshold=1)
     after_size_filter = len(filtered)
-    if protocol.barcode_whitelist is not None and protocol._reads_have_batch_suffix:
+    if protocol.barcode_whitelist is not None and (
+        protocol._reads_have_batch_suffix or isinstance(protocol, ProtocolSmartseq3)
+    ):
         filtered = filtered[filtered["observation_id"].isin(protocol.barcode_whitelist)]
     elif protocol.barcode_whitelist is not None:
         filtered = barcode_filtering.filter_barcodes_memory_aware(

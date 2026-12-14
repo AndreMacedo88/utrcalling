@@ -169,6 +169,7 @@ class TestMappingSummary(_MappingTest):
             "no_aligned_bases": 1,
             "outside_utr": 1,
             "no_barcode": 1,
+            "sample_barcode_mismatch": 0,
             "no_umi": 1,
             "reads": 2,
             "clamped_to_utr_end": 0,

@@ -153,6 +153,13 @@ utrcalling finds its columns by their names, in any case:
   `--label-batches true`, each barcode or sample ID gets its batch appended
   (`AAACCTGAGAAACCAT-1`), so barcodes that recur across batches stay apart.
 
+For modified Smart-seq (`smartseq`), use one BAM per sample. With a
+barcode column, the filename must identify the sample and only that
+sample's barcode can contribute molecules. The full sheet still determines
+whether a one-base correction is unique. An exact match to another sample
+or an ambiguous correction is excluded before UMI collapse. Check
+`sample_barcode_mismatch` in the mapping summary.
+
 For 10x libraries, prefer a `sample_id` matching a unique BAM path in
 addition to `barcode` and `batch`. When each sample has one batch, this
 lets the BAMs be supplied in either order. Without a sample identifier,

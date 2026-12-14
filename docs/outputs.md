@@ -113,6 +113,7 @@ molecules it kept:
 | `ambiguous_fragments` | Distinct fragments excluded because they support competing targets, counted once per read group and query name in a BAM |
 | `wrong_strand`, `no_aligned_bases`, `outside_utr` | Skipped: on the strand the protocol excludes, without aligned bases, or with their UTR end outside the UTR |
 | `no_barcode`, `no_umi` | Skipped: without a cell barcode, or without a UMI the protocol can read (only A, C, G, T and N, and `--umi-length` nt long) |
+| `sample_barcode_mismatch` | Modified Smart-seq reads whose barcode fails to identify the BAM's own sample after checking for a unique correction |
 | `reads` | Kept, each at a UTR size (`clamped_to_utr_end` of them placed at the UTR's end) |
 | `molecules` | Left after removing UMI duplicates (see `--dedup-strategy`) and UMI errors (`--umi-error-correction`), or the second mate of each fragment |
 | `molecules_after_merge` | After merging the samples (`-m intersection` keeps the UTRs all samples have) |

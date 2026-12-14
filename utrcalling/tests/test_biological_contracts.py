@@ -117,6 +117,50 @@ class MappingContracts(unittest.TestCase):
         work = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(work))
 
+    def test_smartseq_sample_restriction(self) -> None:
+        """A missing library cannot gain a molecule by error correction in its batch."""
+        # Reverse R1 with a 6 nt sample barcode and the same 8 nt UMI in each case.
+        sheet = "sample_id,barcode,batch\nS1,AAACCC,1\nS2,GGTACC,1\n"
+
+        def assigned(barcode: str) -> tuple[list[str], int]:
+            mates = pair("read", 1011, 1090, reverse=True)
+            tag = (barcode + "AACGTTGA").translate(str.maketrans("ACGT", "TGCA"))[::-1]
+            mates[1].query_sequence = "A" * 30 + tag
+            mates[1].cigarstring = "30M14S"
+            bam(mates)
+            data = run(region(), "smartseq", "-L True", csv=sheet)
+            return data.obs.sample_id.to_list(), int(data.X.sum())
+
+        self.assertEqual(assigned("AAACCC"), (["S1"], 1))
+        self.assertEqual(assigned("AAACCA"), (["S1"], 1))
+        # Neither an exact hit on S2 nor a one-base rescue to S2 belongs in S1.
+        self.assertEqual([assigned(b) for b in ("GGTACC", "GGTACA")], [([], 0), ([], 0)])
+
+    def test_smartseq_rejects_neighbouring_foreign_barcodes_before_collapse(self):
+        def read(barcode):
+            mates = pair(barcode, 1011, 1090, reverse=True)
+            mates[1].query_sequence = "A" * 30 + utr_mapping._reverse_complement(
+                barcode + "AACGTTGA"
+            )
+            mates[1].cigarstring = "30M14S"
+            return mates
+
+        bam(read("AAACCC") + read("AAACCA") + read("AAACCG"))
+        sheet = "sample_id,barcode\nS1,AAACCC\nS2,AAACCA\n"
+        data = run(region(), "smartseq", "-i", csv=sheet)
+        self.assertEqual(data.obs.sample_id.to_list(), ["S1"])
+        self.assertEqual(data.X.sum(), 1)
+        self.assertEqual(
+            data.uns["utrcalling"]["mapping_summary"].loc["total", "sample_barcode_mismatch"], 2
+        )
+        replay = cli(
+            "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts.parquet -A a.csv -p smartseq"
+        )
+        self.assertEqual(replay.obs.sample_id.to_list(), ["S1"])
+        self.assertEqual(replay.X.sum(), 1)
+        with self.assertRaisesRegex(ValueError, "No sample_id matches"):
+            run(region(), "smartseq", csv=sheet.replace("S1", "unknown"))
+
     def test_exact_distal_boundary_on_both_strands(self):
         for strand in ("+", "-"):
 
