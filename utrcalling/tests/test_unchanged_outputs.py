@@ -1,11 +1,11 @@
 """End-to-end regression snapshots for every protocol.
 
-The 5.4.0 data remain available for historical comparisons. The 5.6.0
-development snapshot includes the boundary, paired-end and sample fixes.
+The 5.4.0 data remain available for historical comparisons. The 6.0.0
+snapshot includes the boundary, paired-end and sample fixes.
 After reviewing biological expectations, regenerate from the repository root
 with the project environment and PYTHONPATH set to the checkout::
 
-    python utrcalling/tests/test_unchanged_outputs.py utrcalling/tests/test_data/outputs_5.6.0.dev0.json.gz
+    python utrcalling/tests/test_unchanged_outputs.py utrcalling/tests/test_data/outputs_6.0.0.json.gz
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import scipy.sparse
 
 TESTS = Path(__file__).resolve().parent
 TEST_DATA = TESTS / "test_data"
-SNAPSHOT = TEST_DATA / "outputs_5.6.0.dev0.json.gz"
+SNAPSHOT = TEST_DATA / "outputs_6.0.0.json.gz"
 
 # The synthetic BAM files' UTRs (as in test_core/test_pipeline.py), for their GTF files.
 REGIONS_3PRIME = [
@@ -345,8 +345,8 @@ def first_difference(actual: Any, expected: Any, path: str = "") -> str | None:
     return None
 
 
-class TestOutputsAsIn540(unittest.TestCase):
-    """With its default settings, each protocol gives the reviewed outputs of utrcalling 5.6.0.dev0."""
+class TestReviewedOutputs(unittest.TestCase):
+    """With its default settings, each protocol gives the reviewed outputs of utrcalling 6.0.0."""
 
     @classmethod
     def setUpClass(cls):

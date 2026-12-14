@@ -169,16 +169,18 @@ class MappingContracts(unittest.TestCase):
         data = run(region(), "standard_10x", "-i", inputs="S1.bam S2.bam", csv=sheet)
         self.assertEqual(data.obs.sample_id.to_list(), ["S1", "S2"])
         Path("a.csv").write_text(f"barcode,batch,sample_id\n{CB},1,S2\n{CB},2,S1\n")
-        with self.assertRaises((ValueError, SystemExit)):
+        with self.assertRaises(SystemExit) as stopped:
             cli(
                 "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts_merged_union.parquet -A a.csv -p standard_10x"
             )
+
+        self.assertEqual(stopped.exception.code, 2)
 
     def test_ambiguous_batch_count_requires_a_mapping(self) -> None:
         """Two unrelated single-well runs cannot both be assigned to one listed batch."""
         for sample in ["S1", "S2"]:
             bam([aln("a", 1040, 0, cb=CB + "-1")], sample)
-        with self.assertRaises((ValueError, SystemExit)):
+        with self.assertRaisesRegex(ValueError, "one BAM per distinct batch"):
             run(region(), "standard_10x", inputs="S1.bam S2.bam", csv=f"barcode,batch\n{CB},1\n")
 
     def test_recount_allows_reordered_rows_and_changed_covariates(self):
@@ -248,7 +250,7 @@ class MappingContracts(unittest.TestCase):
     def test_untyped_utr_requires_end_classification(self) -> None:
         """Spelling out the generic feature must not bypass end validation."""
         bam([aln("a", 1040)])
-        with self.assertRaises((ValueError, SystemExit)):
+        with self.assertRaisesRegex(ValueError, "Generic UTR rows"):
             run(region(f="UTR"), "truseq", "-f UTR")
 
     def test_terminal_deletion_is_not_a_read_base(self) -> None:
