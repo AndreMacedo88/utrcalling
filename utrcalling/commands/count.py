@@ -126,6 +126,11 @@ def count(
     read_mappings = [
         helpers.check_if_path_and_open(path, method="parquet") for path in utr_sizes_counts
     ]
+    if any("sources" not in frame.attrs for frame in read_mappings):
+        logger.warning(
+            "Legacy mappings lack source metadata. Sample assignments cannot be verified. "
+            "Remap the original BAMs before interpreting counts."
+        )
 
     count_sites(
         read_mappings,

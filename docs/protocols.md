@@ -164,6 +164,8 @@ For 10x libraries, prefer a `sample_id` matching a unique BAM path in
 addition to `barcode` and `batch`. When each sample has one batch, this
 lets the BAMs be supplied in either order. Without a sample identifier,
 supply one BAM per batch in order of first appearance in the sheet.
+For multiple labelled inputs, a mismatch between the number of BAMs
+and distinct batches stops the run.
 Integer batches retain their numbers. Other labels are numbered from 1
 in order of appearance.
 

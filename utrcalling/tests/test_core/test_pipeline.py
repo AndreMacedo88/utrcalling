@@ -112,21 +112,30 @@ class TestMapAlignedReads(unittest.TestCase):
             platform="10x", version=2, annotations="./test_data/vivo_anno.csv"
         )
 
-        self.alignments_n = 5
+        # The old and young libraries are batches 1 and 2 in vivo_anno.csv.
         alignments = [
             "./test_data/test_UTRoldNSCgenome_bwt2_102_sort.bam",
-        ] * self.alignments_n
-
+            "./test_data/test_UTRyoungNSCgenome_bwt2_102_sort.bam",
+        ]
+        self.alignments_n = len(alignments)
         self.read_mappings = core.map_aligned_reads(alignments, utr_regions, protocol_, store=False)
 
-        self.true_results_5804 = {
-            "read_barcodes": [
-                "GATGAAACATTAACCG",
-                "TGCGCAGAGTCCATAC",
-                "GCTGGGTGTACGCACC",
-            ],
-            "utr_sizes_from_reads": [1468, 1458, 1466],
-        }
+        # Plus strand, 1-based start 122746631. The two young R1 alignments
+        # both end at 122748096, whereas one old R1 is duplicated.
+        self.true_results_5804 = [
+            {
+                "observation_id": [
+                    "GATGAAACATTAACCG-1",
+                    "TGCGCAGAGTCCATAC-1",
+                    "GCTGGGTGTACGCACC-1",
+                ],
+                "utr_size": [1468, 1458, 1466],
+            },
+            {
+                "observation_id": ["AGACGTTAGTTGCAGG-2", "GGCGACTGTAGCAAAT-2"],
+                "utr_size": [1465, 1465],
+            },
+        ]
 
     def test_length(self):
         self.assertEqual(len(self.read_mappings), self.alignments_n)
@@ -141,15 +150,7 @@ class TestMapAlignedReads(unittest.TestCase):
                     "observation_id": utr_data["observation_id"].tolist(),
                     "utr_size": utr_data["utr_size"].tolist(),
                 }
-                # Each BAM gets a batch suffix from get_observation_id()
-                expected_barcodes = [
-                    f"{bc}-{i + 1}" for bc in self.true_results_5804["read_barcodes"]
-                ]
-                expected = {
-                    "observation_id": expected_barcodes,
-                    "utr_size": self.true_results_5804["utr_sizes_from_reads"],
-                }
-                self.assertDictEqual(result, expected)
+                self.assertDictEqual(result, self.true_results_5804[i])
 
 
 class TestCallPeaksSmartseq3Minimal(unittest.TestCase):

@@ -161,6 +161,45 @@ class MappingContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No sample_id matches"):
             run(region(), "smartseq", csv=sheet.replace("S1", "unknown"))
 
+    def test_recount_stops_a_swap_of_sample_ids(self) -> None:
+        """An existing matrix must keep the original BAM-to-sample relationship."""
+        for idx in [1, 2]:
+            bam([aln("tag", 1030 + idx * 10, 0, cb=CB + "-1")], f"S{idx}")
+        sheet = f"barcode,batch,sample_id\n{CB},1,S1\n{CB},2,S2\n"
+        data = run(region(), "standard_10x", "-i", inputs="S1.bam S2.bam", csv=sheet)
+        self.assertEqual(data.obs.sample_id.to_list(), ["S1", "S2"])
+        Path("a.csv").write_text(f"barcode,batch,sample_id\n{CB},1,S2\n{CB},2,S1\n")
+        with self.assertRaises((ValueError, SystemExit)):
+            cli(
+                "count intermediate/utr_reference_regions.parquet -c intermediate/UTR_sizes_counts_merged_union.parquet -A a.csv -p standard_10x"
+            )
+
+    def test_ambiguous_batch_count_requires_a_mapping(self) -> None:
+        """Two unrelated single-well runs cannot both be assigned to one listed batch."""
+        for sample in ["S1", "S2"]:
+            bam([aln("a", 1040, 0, cb=CB + "-1")], sample)
+        with self.assertRaises((ValueError, SystemExit)):
+            run(region(), "standard_10x", inputs="S1.bam S2.bam", csv=f"barcode,batch\n{CB},1\n")
+
+    def test_recount_allows_reordered_rows_and_changed_covariates(self):
+        for i in [1, 2]:
+            bam([aln("tag", 1030 + i * 10, 0, cb=CB + "-1")], f"S{i}")
+        header = "barcode,batch,sample_id,treatment\n"
+        rows = [f"{CB},{i},S{i},old\n" for i in (1, 2)]
+        original = run(
+            region(), "standard_10x", "-i", inputs="S1.bam S2.bam", csv=header + "".join(rows)
+        )
+        Path("a.csv").write_text(header + "".join(reversed(rows)).replace("old", "new"))
+        args = "count intermediate/utr_reference_regions.parquet -A a.csv -p standard_10x -c "
+        replay = cli(args + "intermediate/UTR_sizes_counts_merged_union.parquet")
+        self.assertEqual(replay.obs.sample_id.to_list(), ["S1", "S2"])
+        self.assertEqual(replay.obs.treatment.to_list(), ["new", "new"])
+        np.testing.assert_array_equal(original.X.toarray(), replay.X.toarray())
+        frame = pd.read_parquet("intermediate/UTR_sizes_counts_1.parquet")
+        frame.attrs.clear()
+        frame.to_parquet("legacy.parquet")
+        self.assertEqual(cli(args + "legacy.parquet").X.sum(), 1)
+
     def test_exact_distal_boundary_on_both_strands(self):
         for strand in ("+", "-"):
 

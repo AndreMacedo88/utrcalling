@@ -28,7 +28,9 @@ also saves a merged table. Supply it alone or list only the numbered tables.
 A wildcard that includes both copies counts a library twice in older versions.
 For a merged table, use its original `--batch-merge-method`. New tables
 record source BAM paths as hashes and check reference coordinates,
-protocol and cell selection. Path hashes cannot detect a duplicate BAM
+protocol, cell selection and barcode-to-sample assignments. Reordering
+rows is safe when the resulting observation keys are unchanged. You can
+update unrelated covariates without remapping. Path hashes cannot detect a duplicate BAM
 copied to a new location. Older tables can lack these checks and the
 candidate endpoints needed to reproduce a new stop. Remap affected data
 from the original BAM files in a clean directory.

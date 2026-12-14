@@ -99,7 +99,8 @@ def count_sites(
         expected_contract = core.mapping_contract(utr_reference_regions, protocol_)
         if any(frame.attrs.get("mapping_contract") != expected_contract for frame in frames):
             raise SettingsError(
-                "Mapping reference, protocol or cell list differs. Use matching map-reads files."
+                "Mapping reference, protocol, cell list or sample assignment differs. "
+                "Use the original sample sheet or remap with this version."
             )
         if any(
             frame.attrs.get("mapping_settings") != frames[0].attrs.get("mapping_settings")

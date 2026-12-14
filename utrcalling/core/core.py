@@ -204,7 +204,7 @@ def _map_multiple_bams(
         isinstance(protocol, (ProtocolTenx, ProtocolFiveTenx))
         and protocol.label_batches
         and protocol.batches_range is not None
-        and protocol.annotations.columns.str.lower().isin(["sample_id"]).any()
+        and protocol.annotations.columns.str.contains("sample_id", case=False, regex=False).any()
     ):
         # One row per cell. Collapse the sample-to-batch map before matching
         # filenames, so this is independent of BAM order and cell count.
@@ -221,12 +221,13 @@ def _map_multiple_bams(
         ):
             raise ValueError("Each 10x BAM needs one distinct sample_id and batch.")
         batch_indices = [labels[path][0] for path in alignments]
-    elif (
-        protocol.label_batches
-        and protocol.batches_range is not None
-        and len(dict.fromkeys(protocol.batches_range)) == len(alignments)
-    ):
+    elif protocol.label_batches and protocol.batches_range is not None:
         batch_indices = [str(val) for val in dict.fromkeys(protocol.batches_range)]
+        if len(batch_indices) != len(alignments):
+            raise ValueError(
+                "Supply one BAM per distinct batch in sheet order, or specify sample_id "
+                "and batch for each library."
+            )
     else:
         batch_indices = [str(i + 1) for i in range(len(alignments))]
 
@@ -262,13 +263,21 @@ def mapping_contract(reference: pd.DataFrame, protocol: Protocol) -> str:
         digest.update(item.encode())
     if protocol.barcode_whitelist is not None:
         digest.update("\n".join(sorted(protocol.barcode_whitelist)).encode())
+        # A set of barcode keys alone cannot detect two exchanged sample IDs.
+        # Ignore row order and covariates that play no part in assigning reads.
+        if protocol.annotations.columns.str.contains("sample_id", case=False, regex=False).any():
+            columns = [protocol.barcode_column_name, protocol._get_sample_column()]
+            identities = protocol.annotations[columns].astype(str)
+            hashes = pd.util.hash_pandas_object(identities, index=False).to_numpy(copy=True)
+            hashes.sort()
+            digest.update(hashes.tobytes())
     return digest.hexdigest()
 
 
-def _stamp(frame: pd.DataFrame, path: str, reference: pd.DataFrame, protocol: Protocol) -> None:
+def _stamp(frame: pd.DataFrame, path: str, contract: str, protocol: Protocol) -> None:
     """Carry the contributing library through saved and merged intermediates."""
     frame.attrs["sources"] = [hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()]
-    frame.attrs["mapping_contract"] = mapping_contract(reference, protocol)
+    frame.attrs["mapping_contract"] = contract
     frame.attrs["strandedness"] = protocol.strandedness
 
 
@@ -299,8 +308,9 @@ def map_aligned_reads(
     if isinstance(alignments, (list, tuple)) and len(alignments) > 1:
         read_mappings = _map_multiple_bams(alignments, intervals, protocol, n_jobs=n_jobs)
         if store:
+            contract = mapping_contract(utr_regions, protocol)
             for frame, path in zip(read_mappings, alignments, strict=True):
-                _stamp(frame, path, utr_regions, protocol)
+                _stamp(frame, path, contract, protocol)
             storage.store_read_mappings_multi(read_mappings)
     else:
         if isinstance(alignments, (list, tuple)):
@@ -308,7 +318,7 @@ def map_aligned_reads(
         batch_idx = _resolve_batch_idx(alignments, protocol)
         read_mappings = _map_single_bam(alignments, intervals, protocol, batch_idx, n_jobs=n_jobs)
         if store:
-            _stamp(read_mappings, alignments, utr_regions, protocol)
+            _stamp(read_mappings, alignments, mapping_contract(utr_regions, protocol), protocol)
             storage.store_read_mappings_single(read_mappings)
 
     return read_mappings
