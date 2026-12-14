@@ -3,7 +3,32 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
-## [Unreleased]
+## [6.0.0] - 2026-12-14
+
+This release changes how reads are assigned to samples and UTRs, where
+sites are placed across exons and how exact permutation tests handle ties.
+The same input can produce different counts and site positions even with
+UTR extension disabled.
+
+### Breaking changes and migration
+
+- Use an annotation that distinguishes `three_prime_utr` and
+  `five_prime_utr`. A generic `UTR` feature cannot identify the measured
+  end. Use indexed BAMs aligned to the same assembly.
+- For modified Smart-seq, match each BAM to one sample. Reads carrying
+  another sample's barcode are excluded before UMI collapse. Inspect
+  `sample_barcode_mismatch` in the mapping summary.
+- For multiple labelled 10x libraries, provide a distinct batch per BAM.
+  Include the matching `sample_id` for order-independent assignment.
+  Supply an aggregated multi-well BAM on its own. Saved mappings check
+  which sample each barcode belongs to when you run `count`.
+- Remap affected libraries from the original BAMs in a new directory.
+  Recount samples together and refit peaks. Gene-level positions now
+  include the full length of each preceding UTR block. Compare sites by
+  genomic coordinates where possible. Keep older intermediates separate.
+- If only the permutation calculation is affected and your site counts
+  are valid, rerun the affected tests and multiple-testing correction.
+  Revisit downstream comparisons when their inputs change.
 
 ### Added
 
@@ -41,7 +66,9 @@ a new major version can change results or require changes to your command lines.
   aligned overlap, resolve competing fragments, use the correct mate
   strand, and keep eligible UMI endpoints through the extension stop.
   Excluded cells cannot bridge a gap. Gene-level sizes use full block
-  lengths in the direction of the measured end.
+  lengths in the direction of the measured end. Intersection checks
+  use the requested size scale and require support in the same UTR block
+  across inputs. Terminal reference gaps cannot supply a read endpoint.
 - Resolve cell identity before UMI deduplication, separate independent
   10x libraries and retain bulk annotations. Tied read counts cannot
   establish a UMI sequencing error.
@@ -53,12 +80,6 @@ a new major version can change results or require changes to your command lines.
 - Handle pseudobulk identifiers in mean sizes. Reduce memory for sparse
   summaries and time spent counting sites and evaluating deep Gaussian
   densities.
-
-**Migration.** These fixes can change counts even with extension off.
-Remap affected paired, barcode-corrected, end-specific or extended data
-from BAM, then count together and refit peaks. Keep intermediate files
-from different releases separate. For valid counts affected only by the
-exact-test issue, start again at site-usage testing.
 
 ## [5.5.0] - 2026-12-07
 

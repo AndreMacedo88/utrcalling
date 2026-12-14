@@ -90,10 +90,18 @@ describes one. The documentation explains each step:
 - [Differential site usage](https://utrcalling.readthedocs.io/en/latest/site-usage.html):
   which test answers which question, and how to prepare the data
 - [In workflows](https://utrcalling.readthedocs.io/en/latest/workflows.html),
-  and the command lines of earlier versions, which still work
+  including how to reuse compatible mappings
 - [Extending utrcalling](https://utrcalling.readthedocs.io/en/latest/extending.html)
 - [Command line](https://utrcalling.readthedocs.io/en/latest/cli.html) and
   [Python](https://utrcalling.readthedocs.io/en/latest/api.html) references
+
+## Moving to 6.0
+
+Version 6 corrects sample assignment, gene coordinates and exact
+permutation tests. Check the [migration notes](https://github.com/AndreMacedo88/utrcalling/blob/main/CHANGELOG.md#600---2026-12-14)
+before combining results across versions. Remap affected libraries and
+refit their peaks in a fresh directory. If only the permutation calculation
+is affected, you can reuse verified site counts.
 
 ## Citation
 
