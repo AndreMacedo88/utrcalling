@@ -71,7 +71,6 @@ versions the tests passed with in `envs/utrcalling-frozen.yml`. The main ones:
   UTR regions
 - **scikit-learn** --- the KDE of peak calling
 - **joblib** --- parallel work
-- **rapidfuzz** --- fuzzy barcode matching
 - **pyarrow** --- Parquet files
 - **cyclopts** and **rich** --- the command line and its messages
 
