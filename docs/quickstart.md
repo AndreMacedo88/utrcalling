@@ -5,6 +5,11 @@ You need the BAM files of your cells or samples (sorted and indexed), the GTF
 annotation of the genome they were aligned to, and a table of the cells or
 samples (see [](protocols.md)).
 
+For generic `UTR` features, keep the CDS and codon rows in the GTF.
+The protocol selects the measured end automatically. See
+[GTF files with generic UTRs](protocols.md#gtf-files-with-generic-utrs)
+for supported references and the checks on incomplete transcripts.
+
 ## The commands
 
 | Command | Purpose |

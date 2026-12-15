@@ -134,16 +134,11 @@ them a wider bandwidth than the default of 12 (see [](peak-calling.md)).
 ## Input files
 
 1. **A GTF annotation** of the genome, plain or gzipped. The protocol
-   selects `three_prime_utr` or `five_prime_utr`. Use explicit feature rows
-   with `gene_id` and `transcript_id`. Generic `UTR` rows do not identify
-   the measured end and are rejected even with `-f UTR`. Check column 3
-   of the GTF, particularly for GENCODE and Cell Ranger references. If
-   it lists only `UTR`, use an end-specific annotation matching the BAM
-   assembly and chromosome names, or classify each transcript by strand
-   and coding boundaries. Relabelling every row as one end mixes 5' and
-   3' measurements. Extension and
-   noncoding analysis also require exon
-   rows. Overlapping UTRs on each strand are merged before mapping.
+   selects `three_prime_utr` or `five_prime_utr`. If that feature is absent,
+   utrcalling can classify generic `UTR` rows for the measured end. Supply
+   `gene_id` and `transcript_id`. Extension and noncoding analysis also
+   require exon rows. Overlapping UTRs on each strand are merged before
+   mapping.
 2. **BAM files** of the reads aligned to the same genome, sorted by
    coordinate and indexed (a `.bai` next to each). For `standard_10x`, Cell
    Ranger's `possorted_genome_bam.bam`. Read-based endpoints use the
@@ -152,6 +147,45 @@ them a wider bandwidth than the default of 12 (see [](peak-calling.md)).
 3. **An annotation table** (CSV) of the cells or samples, `--annotations-file`
    (`-A`). Its other columns go to the count matrix's `.obs`, for example a
    treatment to filter sites by later.
+
+### GTF files with generic UTRs
+
+Check column 3 of the GTF, particularly for GENCODE and Cell Ranger
+references. Use the same assembly and chromosome names as your BAM files.
+The [GENCODE example](https://www.gencodegenes.org/pages/data_format.html)
+uses `UTR` for both ends and includes a stop codon in a UTR interval.
+
+| What you supply to `run` or `map-reads` | Which rows are used |
+|---|---|
+| Omit `-f` | Use the protocol's end-specific rows when present. Otherwise classify generic rows. |
+| `-f UTR` | Classify the generic rows even if the file also contains explicit ends. |
+| `-f three_prime_utr` or `-f five_prime_utr` | Require that explicit feature and a matching protocol. |
+
+The two sources are never pooled. If only part of a reference has
+end-specific features, inspect which transcripts each source covers.
+For a GTF with generic rows only, the usual command works unchanged.
+
+```bash
+utrcalling run genes.gtf.gz -a S1.bam -A samples.csv -p truseq -o sites.h5ad
+```
+
+For each transcript, utrcalling checks the chromosome, gene ID, transcript
+ID and strand. It needs a CDS and a complete `start_codon` for a 5′ end
+or `stop_codon` for a 3′ end. Codons can span exon junctions. The stop
+can be included in the CDS or annotated separately. Codon bases are
+excluded from the resulting UTR. This prevents a shifted boundary even
+when the input `UTR` row includes the stop. Each isoform is classified
+before overlapping blocks are merged.
+
+Incomplete coding boundaries at the requested end, conflicting codons
+and transcripts tagged `bicistronic` are skipped with a warning. A missing
+codon at the opposite end does not invalidate a supported boundary.
+Check the log and the saved reference or matrix metadata
+(`.uns["utrcalling"]`). For generic input, `utr_feature` is `UTR`,
+`utr_end` names the selected end, `classified_utr_rows` counts retained
+features before merging and `skipped_gtf_records` counts rejected records.
+If no usable rows remain, supply an end-specific annotation or a more
+complete GTF. A reference with only exons and CDS has no UTR rows to classify.
 
 ### The annotation table
 

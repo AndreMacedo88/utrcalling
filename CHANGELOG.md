@@ -3,6 +3,24 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [6.1.0] - 2026-12-15
+
+### Added
+
+- `run` and `map-reads` can read generic `UTR` features in GTF files,
+  including GENCODE-style annotations. The protocol selects the measured
+  end. Omitting `-f` still prefers the corresponding explicit feature.
+  Use `-f UTR` to select the generic rows in a mixed file.
+- For each transcript, classification requires a CDS and a complete
+  start codon for 5′ measurements or stop codon for 3′ measurements.
+  It respects strand, split codons and alternative coding boundaries,
+  and removes coding bases from UTRs that include the stop codon.
+  Ambiguous or incomplete ends are reported and skipped. If no eligible
+  rows remain, use an annotation with explicit ends.
+- Generic references and matrices record the selected end, the number
+  of classified UTR rows before merging and the number of skipped GTF
+  records. Existing end-specific references require no conversion.
+
 ## [6.0.1] - 2026-12-15
 
 ### Fixed
