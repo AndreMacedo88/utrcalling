@@ -6,6 +6,7 @@ BED files with UTR regions annotations
 
 from __future__ import annotations
 
+import json
 import logging
 from array import array
 from collections.abc import Sequence
@@ -31,7 +32,13 @@ from utrcalling.core.helpers import (
 # general tools
 from utrcalling.core.module_log import module_logger
 from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolSmartseq3, ProtocolTruseq
-from utrcalling.core.utr_extension import ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED
+from utrcalling.core.utr_extension import (
+    ANNOTATED_SIZE,
+    CANDIDATES,
+    CLIPPED,
+    FIRST_ALIGNED,
+    FRAGMENT_OPTIONS,
+)
 
 if TYPE_CHECKING:
     from pysam.libcalignedsegment import TagValue
@@ -125,6 +132,7 @@ class _IntervalData:
         "end",
         "end_d",
         "extended",
+        "gene",
         "left_limit",
         "right_limit",
         "start",
@@ -147,6 +155,7 @@ class _IntervalData:
         self.strand = strand
         self.annotated_size = annotated_size
         self.extended = extended
+        self.gene = ""
         self.left_limit = start
         self.right_limit = end
         # Directional start/end convention:
@@ -245,6 +254,56 @@ class _Evidence:
         self.fragments.update((row + offset, value) for row, value in other.fragments.items())
         self.overlap.update((row + offset, value) for row, value in other.overlap.items())
         self.clipped.update(row + offset for row in other.clipped)
+
+
+def _resolve_fragments(
+    mappings: pd.DataFrame,
+    intervals: dict[str, _IntervalData],
+    evidence: _Evidence,
+    stats: dict[str, int],
+    names: list[str],
+    sizes: list[int],
+) -> pd.DataFrame:
+    """Resolve cross-block fragments once, after combining all workers.
+
+    The reference consists of disjoint blocks on each strand. Within a
+    single gene their genomic order gives the 3' direction, even when the
+    distal mate has a smaller local size than the proximal mate.
+    """
+    identities = pd.Series(evidence.fragments)
+    repeated = identities[identities.duplicated(keep=False)]
+    discard = set(repeated.index)
+    alternatives: dict[int, str] = {}
+    competing: dict[str, list[int]] = {}
+    for row, identity in repeated.items():
+        competing.setdefault(identity, []).append(row)
+    for rows in competing.values():
+        blocks = {row: intervals[names[row]] for row in rows}
+        loci = {(iv.chrom, iv.strand, iv.gene) for iv in blocks.values()}
+        first = blocks[rows[0]]
+        if len(loci) != 1 or not first.gene or "," in first.gene:
+            stats["ambiguous_fragments"] += 1
+            continue
+        distal, *others = sorted(
+            blocks, key=lambda row: blocks[row].start, reverse=first.strand == "+"
+        )
+        discard.remove(distal)
+        # A distal mate lying only in a proposed extension can disappear
+        # when count pools the libraries and determines the supported ends.
+        block = blocks[distal]
+        if (
+            block.extended
+            and block.annotated_size is not None
+            and sizes[distal] > block.annotated_size
+        ):
+            alternatives[distal] = json.dumps(
+                [(names[row], int(sizes[row]), int(evidence.overlap.get(row, 0))) for row in others]
+            )
+    if alternatives:
+        mappings[FRAGMENT_OPTIONS] = pd.Series(alternatives, dtype=object)
+    resolved = mappings.drop(index=list(discard)).reset_index(drop=True)
+    stats["molecules"] = len(resolved)
+    return resolved
 
 
 def _process_interval_batch(
@@ -685,6 +744,11 @@ def generate_utr_intervals(utr_regions: pd.DataFrame) -> dict[str, _IntervalData
             )
         else:
             intervals[utr.Index] = _IntervalData(utr.chrom, utr.start - 1, utr.end, utr.strand)
+        # Keep the actual gene ID. UTR names can have numeric suffixes,
+        # and a merged block can contain several comma-separated genes.
+        gene = getattr(utr, "name", None)
+        if pd.notna(gene) and str(gene) != ".":
+            intervals[utr.Index].gene = str(gene)
     return intervals
 
 
@@ -836,11 +900,9 @@ def map_reads_to_utr(
         )
         utr_mappings[CLIPPED] = utr_mappings.index.isin(evidence.clipped)
     if evidence.fragments:
-        identities = pd.Series(evidence.fragments)
-        ambiguous = identities[identities.duplicated(keep=False)]
-        mapping_stats["ambiguous_fragments"] = int(ambiguous.nunique())
-        utr_mappings = utr_mappings.drop(index=ambiguous.index).reset_index(drop=True)
-        mapping_stats["molecules"] = len(utr_mappings)
+        utr_mappings = _resolve_fragments(
+            utr_mappings, intervals, evidence, mapping_stats, all_utr_names, all_utr_sizes
+        )
     utr_mappings.attrs["mapping_summary"] = mapping_stats
     utr_mappings.attrs["mapping_settings"] = mapping_settings(protocol)
     if umi_error_model is not None:

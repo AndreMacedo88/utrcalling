@@ -34,6 +34,7 @@ counts every read end in the room.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -58,6 +59,7 @@ ANNOTATED_SIZE = "utr_size_annotated"
 CANDIDATES = "alternative_sizes"
 FIRST_ALIGNED = "first_aligned"
 CLIPPED = "clipped"
+FRAGMENT_OPTIONS = "proximal_fragment_blocks"
 
 
 @dataclass(frozen=True)
@@ -486,8 +488,33 @@ def stop_at_ends(
         )
     else:
         kept = read_mappings[within]
-    kept = kept.drop(columns=[ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED], errors="ignore")
     reach = pd.Series(reach_per_code, index=names.categories).reindex(regions.index).fillna(0)
+    if FRAGMENT_OPTIONS in read_mappings:
+        # Reconsider only fragments whose distal block lost support. Their
+        # other mate must not have contributed to extension support twice.
+        options = read_mappings[FRAGMENT_OPTIONS].dropna()
+        missing_rows = options[~options.index.isin(kept.index)]
+        limits = annotated + reach
+        rescue = {}
+        for index, encoded in missing_rows.items():
+            for name, size, first in json.loads(encoded):
+                limit = int(limits.at[name])
+                if (first if clamp else size) <= limit:
+                    rescue[index] = (name, min(size, limit))
+                    break
+        if rescue:
+            fallen_back[read_mappings.index.get_indexer(list(rescue))] = True
+            fallback = read_mappings.loc[list(rescue)].copy()
+            fallback["utr_name"] = [value[0] for value in rescue.values()]
+            fallback["utr_size"] = np.array(
+                [value[1] for value in rescue.values()], dtype=sizes.dtype
+            )
+            kept = pd.concat([kept, fallback]).sort_index(kind="stable")
+            kept["utr_name"] = pd.Categorical(kept["utr_name"])
+    kept = kept.drop(
+        columns=[ANNOTATED_SIZE, CANDIDATES, CLIPPED, FIRST_ALIGNED, FRAGMENT_OPTIONS],
+        errors="ignore",
+    )
     reach = reach.to_numpy(np.int64)
     cut = regions["extension"].to_numpy(np.int64) - reach
     lower = (regions["strand"].astype(str) == "+").to_numpy() == (utr_end == "five_prime")

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from utrcalling.core import module_log
+from utrcalling.core import module_log, utr_extension
 
 # ---------------------------------------------------------------------------
 # Module-level private helpers (extracted for testability)
@@ -131,7 +131,10 @@ def merge_samples_utr_sizes(
         for batch in utr_sizes[1:]:
             common_utrs &= set(batch["utr_name"].unique())
         merged = pd.concat(utr_sizes, ignore_index=True)
-        merged = merged[merged["utr_name"].isin(common_utrs)].copy()
+        # A fragment can change blocks when an extension stops. In that
+        # case the count step enforces intersection after resolving it.
+        if utr_extension.FRAGMENT_OPTIONS not in merged:
+            merged = merged[merged["utr_name"].isin(common_utrs)].copy()
     else:
         raise AttributeError(f"Method {method} not supported.")
 

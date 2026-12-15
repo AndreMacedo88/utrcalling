@@ -300,6 +300,99 @@ class MappingContracts(unittest.TestCase):
             self.assertEqual(stopped.var.utr_size.tolist(), [99])
             self.assertEqual(stopped.var.extension.tolist(), [0])
 
+    def test_split_pair_uses_distal_block_in_transcript_order(self):
+        for strand, lo, hi, block in (("+", 1061, 2030, "G_2"), ("-", 1071, 2040, "G")):
+            bam(pair("f", lo, hi, reverse=strand == "+"))
+            # The distal end is at local size 29, smaller than the other mate.
+            gtf = region(2001, 2100, strand) + region(strand=strand)
+            for platform in ("truseq", "bulk_pe"):
+                with self.subTest(strand=strand, platform=platform):
+                    local = run(gtf, platform, "-s utr")
+                    self.assertEqual(local.var.utr_name.tolist(), [block])
+                    self.assertEqual(local.var.utr_size.tolist(), [29])
+                    self.assertEqual(local.X.sum(), 1)
+                    gene = run(gtf, platform, "-s gene -i")
+                    self.assertEqual(gene.var.utr_size.tolist(), [129])
+                    self.assertEqual(gene.X.sum(), 1)
+                    summary = gene.uns["utrcalling"]["mapping_summary"].loc["total"]
+                    self.assertEqual(summary["ambiguous_fragments"], 0)
+                    self.assertEqual(summary["molecules"], 1)
+
+    def test_fragment_workers_resolve_splice_and_read_groups(self):
+        from utrcalling.core import protocol
+
+        one = pair("same", 1091, 2080, reverse=True)
+        one[0].cigarstring = "10M900N20M"
+        two = pair("same", 1041, 2070, reverse=True)
+        for number, mates in enumerate((one, two)):
+            for mate in mates:
+                mate.set_tag("RG", str(number))
+        bam(one + two)
+        Path("ref.gtf").write_text(region() + region(2001, 2100, tx="other"))
+        ref = core.prepare_utr_reference_regions("ref.gtf", G3)
+        intervals = utr_mapping.generate_utr_intervals(ref.iloc[::-1])
+        p = protocol.create(
+            "bulk_pe", 3, annotations=pd.DataFrame({"sample_id": ["S1"]}), alignments=["S1.bam"]
+        )
+        for parallel in (True, False):
+            mapped = utr_mapping.map_reads_to_utr(
+                "S1.bam", intervals, p, read="any", parallel=parallel, n_jobs=2
+            )
+            self.assertEqual(sorted(mapped.utr_size), [69, 79])
+            self.assertEqual(mapped.utr_name.tolist(), ["G_2", "G_2"])
+
+        # A hand-built reference without a gene column cannot establish
+        # identity from the suffixes of its block names.
+        unknown = utr_mapping.generate_utr_intervals(ref.drop(columns="name"))
+        ambiguous = utr_mapping.map_reads_to_utr("S1.bam", unknown, p, read="any", parallel=False)
+        self.assertTrue(ambiguous.empty)
+        self.assertEqual(ambiguous.attrs["mapping_summary"]["ambiguous_fragments"], 2)
+
+    def test_same_strand_competing_genes_still_ambiguous(self):
+        bam(pair("f", 1021, 2080, reverse=True))
+        for gtf in (
+            region() + region(2001, 2100, gene="H", tx="B"),
+            region() + region(2001, 2100) + region(2020, 2080, gene="H", tx="B"),
+        ):
+            for platform in ("truseq", "bulk_pe"):
+                self.assertEqual(run(gtf, platform, "-s gene").X.sum(), 0)
+
+    def test_split_fragment_falls_back_when_distal_extension_stops(self):
+        gtf = region() + region(2001, 2100)
+        bam(pair("f", 1021, 2180, reverse=True))
+        bam(pair("g", 1021, 1080, reverse=True), "S2")
+        for platform, expected in (("truseq", [49, 79]), ("bulk_pe", [79, 99])):
+            data = run(
+                gtf,
+                platform,
+                "-i -m intersection " + EXT,
+                inputs="S1.bam S2.bam",
+                csv="sample_id\nS1\nS2\n",
+            )
+            replay = cli(
+                "count intermediate/utr_reference_regions.parquet "
+                "-c intermediate/UTR_sizes_counts_merged_intersection.parquet "
+                f"-p {platform} -A a.csv -m intersection"
+            )
+            for result in (data, replay):
+                self.assertEqual(sorted(result.var.utr_size), expected)
+                self.assertEqual(result.X.sum(), 2)
+
+    def test_split_pair_without_support_in_either_extension_is_excluded(self):
+        # Two alternative transcript ends. Neither mate reaches an annotated base.
+        bam(pair("f", 1141, 2180, reverse=True))
+        for platform in ("truseq", "bulk_pe"):
+            result = run(region() + region(2001, 2100, tx="other"), platform, EXT)
+            self.assertEqual(result.X.sum(), 0)
+
+    def test_split_pair_with_supported_extension_stays_distal(self):
+        bam(pair("f", 1021, 2115, reverse=True))
+        for platform in ("truseq", "bulk_pe"):
+            result = run(region() + region(2001, 2100), platform, EXT)
+            self.assertEqual(result.var.utr_name.tolist(), ["G_2"])
+            self.assertEqual(result.var.utr_size.tolist(), [114])
+            self.assertEqual(result.X.sum(), 1)
+
     def test_fragment_cannot_support_two_facing_genes(self):
         bam(pair("f", 1111, 1190))
         facing = region() + region(1201, 1300, "-", "H", "Z")

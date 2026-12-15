@@ -38,7 +38,13 @@ from utrcalling.core import (
     utr_reference,
 )
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
-from utrcalling.core.protocol import Protocol, ProtocolFiveTenx, ProtocolSmartseq3, ProtocolTenx
+from utrcalling.core.protocol import (
+    Protocol,
+    ProtocolFiveTenx,
+    ProtocolSmartseq3,
+    ProtocolTenx,
+    ProtocolTruseq,
+)
 from utrcalling.core.utr_mapping import _IntervalData
 
 if TYPE_CHECKING:
@@ -78,12 +84,12 @@ def prepare_utr_reference_regions(
     if feature.casefold() == "utr":
         raise ValueError(
             "Generic UTR rows do not identify the measured end. Supply explicit "
-            "three_prime_utr or five_prime_utr annotations."
+            "three_prime_utr or five_prime_utr annotations. Classify each transcript using its coding boundaries and strand before mapping."
         )
     utr = utr_reference.read_gtf(gtf, feature)
     if utr.empty:
         raise ValueError(
-            f"No {feature} features found. Use an annotation with explicit three_prime_utr or five_prime_utr rows. Generic UTR rows do not identify the measured end."
+            f"No {feature} features found. Use an annotation with explicit three_prime_utr or five_prime_utr rows. Generic UTR rows do not identify the measured end. Check GTF column 3 and the reference assembly."
         )
     missing = {"gene_id", "transcript_id"}.difference(utr.columns)
     if missing:
@@ -258,7 +264,11 @@ def _map_multiple_bams(
 
 def mapping_contract(reference: pd.DataFrame, protocol: Protocol) -> str:
     """Identify compatible reference coordinates, read chemistry and cell selection."""
-    fields = reference[["chrom", "start", "end", "strand"]].astype(str).sort_index()
+    reference_columns = ["chrom", "start", "end", "strand"]
+    if isinstance(protocol, ProtocolTruseq):
+        # Gene identity determines how fragments spanning blocks are assigned.
+        reference_columns.append("name")
+    fields = reference[reference_columns].astype(str).sort_index()
     digest = hashlib.sha256(pd.util.hash_pandas_object(fields).to_numpy().tobytes())
     for item in (
         type(protocol).__name__,

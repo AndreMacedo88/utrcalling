@@ -39,7 +39,10 @@ relationship to the RNA. The most distal eligible aligned end of the pair
 counts once. For `bulk_pe`, proper pairs on the same reference use the
 outer fragment coordinate when the template length is available. Both
 protocols use the read group and query name to identify fragments and
-exclude fragments assigned to competing targets. `standard_smartseq`
+count a pair spanning several UTR blocks of one gene once in the block
+containing its most distal eligible endpoint. A fragment that could
+belong to competing genes is excluded. The resulting position measures
+fragment extent and cannot identify the transcript isoform. `standard_smartseq`
 counts individual accepted reads, so a pair can contribute twice.
 
 ### UMIs and duplicates
@@ -133,7 +136,12 @@ them a wider bandwidth than the default of 12 (see [](peak-calling.md)).
 1. **A GTF annotation** of the genome, plain or gzipped. The protocol
    selects `three_prime_utr` or `five_prime_utr`. Use explicit feature rows
    with `gene_id` and `transcript_id`. Generic `UTR` rows do not identify
-   the measured end and are rejected even with `-f UTR`. Extension and
+   the measured end and are rejected even with `-f UTR`. Check column 3
+   of the GTF, particularly for GENCODE and Cell Ranger references. If
+   it lists only `UTR`, use an end-specific annotation matching the BAM
+   assembly and chromosome names, or classify each transcript by strand
+   and coding boundaries. Relabelling every row as one end mixes 5' and
+   3' measurements. Extension and
    noncoding analysis also require exon
    rows. Overlapping UTRs on each strand are merged before mapping.
 2. **BAM files** of the reads aligned to the same genome, sorted by
