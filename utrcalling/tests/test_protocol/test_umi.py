@@ -306,7 +306,12 @@ class TestUmiErrorCorrectionSetting(unittest.TestCase):
         on = _create("bulk_5prime", 1, umi_length=8, umi_error_correction=True)
         self.assertDictEqual(
             utr_mapping.mapping_settings(on),
-            {"dedup_strategy": "position", "umi_length": 8, "umi_error_correction": True},
+            {
+                "dedup_strategy": "position",
+                "umi_length": 8,
+                "umi_error_correction": True,
+                "umi_error_algorithm": "cap_phospho_ranked_v1",
+            },
         )
         off = _create("bulk_5prime", 1, umi_length=8)
         self.assertDictEqual(
