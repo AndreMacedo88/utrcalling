@@ -3,7 +3,7 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
-## [6.0.0] - 2026-12-14
+## [6.0.0] - 2026-12-15
 
 This release changes how reads are assigned to samples and UTRs, where
 sites are placed across exons and how exact permutation tests handle ties.

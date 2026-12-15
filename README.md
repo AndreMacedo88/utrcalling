@@ -98,7 +98,7 @@ describes one. The documentation explains each step:
 ## Moving to 6.0
 
 Version 6 corrects sample assignment, gene coordinates and exact
-permutation tests. Check the [migration notes](https://github.com/AndreMacedo88/utrcalling/blob/main/CHANGELOG.md#600---2026-12-14)
+permutation tests. Check the [migration notes](https://github.com/AndreMacedo88/utrcalling/blob/main/CHANGELOG.md#600---2026-12-15)
 before combining results across versions. Remap affected libraries and
 refit their peaks in a fresh directory. If only the permutation calculation
 is affected, you can reuse verified site counts.
