@@ -268,7 +268,7 @@ Feature = Annotated[
     Parameter(
         name=("--feature", "-f"),
         group=INPUTS,
-        help="GTF feature type. Defaults to three_prime_utr or five_prime_utr according to the protocol.",
+        help="GTF feature for the protocol's end. Prefer explicit three_prime_utr or five_prime_utr, then classify generic UTR rows. Use -f UTR to force classification.",
     ),
 ]
 

@@ -140,6 +140,9 @@ def run(
     utr_reference_regions = core.prepare_utr_reference_regions(
         utr_annotation,
         selected_feature(feature, protocol_),
+        generic_utr_end=protocol_.utr_end
+        if feature is None or feature.casefold() == "utr"
+        else None,
         store=store_intermediate,
         extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
         noncoding=noncoding_ends(include_noncoding, noncoding_biotypes, protocol_),

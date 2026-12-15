@@ -57,6 +57,7 @@ def prepare_utr_reference_regions(
     store: bool = False,
     extension: utr_extension.Extension | None = None,
     noncoding: utr_reference.Noncoding | None = None,
+    generic_utr_end: str | None = None,
 ) -> pd.DataFrame:
     """Parse a GTF file and build a non-overlapping UTR reference.
 
@@ -77,19 +78,22 @@ def prepare_utr_reference_regions(
             for the annotated regions.
         noncoding: Which non-coding transcripts add their end exons; None for
             the UTR features only.
+        generic_utr_end: Classify generic UTR rows for this end if requested
+            explicitly or the corresponding end-specific feature is absent.
 
     Returns:
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
     """
-    if feature.casefold() == "utr":
-        raise ValueError(
-            "Generic UTR rows do not identify the measured end. Supply explicit "
-            "three_prime_utr or five_prime_utr annotations. Classify each transcript using its coding boundaries and strand before mapping."
-        )
-    utr = utr_reference.read_gtf(gtf, feature)
+    from utrcalling.core import generic_utr
+
+    generic = feature.casefold() == "utr"
+    settings: dict[str, Any] = {}
+    utr = pd.DataFrame() if generic else utr_reference.read_gtf(gtf, feature)
+    if generic or (utr.empty and feature == f"{generic_utr_end}_utr"):
+        utr, settings = generic_utr.classify(gtf, generic_utr_end or "")
     if utr.empty:
         raise ValueError(
-            f"No {feature} features found. Use an annotation with explicit three_prime_utr or five_prime_utr rows. Generic UTR rows do not identify the measured end. Check GTF column 3 and the reference assembly."
+            f"No {feature} features found. Check GTF column 3 and the reference assembly."
         )
     missing = {"gene_id", "transcript_id"}.difference(utr.columns)
     if missing:
@@ -115,7 +119,6 @@ def prepare_utr_reference_regions(
     utr_reduced = utr_reference.generate_utr_name(utr_reduced)
     utr_reduced = utr_reference.correct_column_names(utr_reduced)
     utr_reduced.chrom = utr_reduced.chrom.astype(str)
-    settings: dict[str, Any] = {}
     if noncoding is not None:
         noncoding_genes = set(ends["gene_id"])
         utr_reduced["noncoding"] = [
