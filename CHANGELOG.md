@@ -3,6 +3,26 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [6.0.1] - 2026-12-15
+
+### Fixed
+
+- Count a paired `truseq` or `bulk_pe` fragment spanning disjoint UTR
+  blocks of a single gene once, at its most distal eligible endpoint in
+  transcript direction. Version 6.0.0 could discard it as ambiguous.
+  Competing genes remain excluded. Remap these protocols from BAMs
+  before recounting. The saved reference check now includes gene IDs.
+- Restore the 5.5.0 Cap-Phospho-seq ranking for the optional
+  `--umi-error-correction`. For neighbouring UMIs with equal read
+  counts, the model can consider one an error of the other. This matters
+  especially for singleton pairs. Version 6.0.0 required strictly greater
+  support. Corrected mappings and matrices now identify the algorithm
+  and refuse to combine incompatible settings. Remap corrected libraries
+  with one version, then recount and refit peaks together. Runs without
+  UMI error correction are unaffected by this change.
+- Explain how to check GTF features when a reference supplies generic
+  UTRs. Remove the unused RapidFuzz dependency.
+
 ## [6.0.0] - 2026-12-15
 
 This release changes how reads are assigned to samples and UTRs, where
@@ -11,6 +31,17 @@ The same input can produce different counts and site positions even with
 UTR extension disabled.
 
 ### Breaking changes and migration
+
+- A 3′ block of length L ends at local size L − 1. Its final annotated
+  base still counts. The extra base previously accepted beyond the block
+  now requires an extension.
+- Supplementary and failed-QC alignments are excluded. Inspect the
+  `supplementary` and `failed_qc` counters in the mapping summary.
+- Omitting `-f` selects the measured end of the protocol. For 5′
+  libraries this changes the default from `three_prime_utr` to
+  `five_prime_utr`.
+- Cap-seq and standard Smart-seq use the matching `sample_id` as the
+  observation name when available. Update joins that used BAM paths.
 
 - Use an annotation that distinguishes `three_prime_utr` and
   `five_prime_utr`. A generic `UTR` feature cannot identify the measured
