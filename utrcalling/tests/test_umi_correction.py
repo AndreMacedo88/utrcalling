@@ -92,11 +92,28 @@ class TestRankedNeighbourReads(unittest.TestCase):
         self.assertListEqual(above_sum.tolist(), [0, 50])
         self.assertListEqual(above_max.tolist(), [0, 50])
 
-    def test_no_evidence_for_correction_when_support_is_tied(self):
-        # Neither of two equally supported UMIs is evidence against the other.
+    def test_equal_counts_allow_only_one_direction_as_in_the_pipeline(self):
         keys = np.sort(_keys([0, 0], [uc.encode_umi("AAAA"), uc.encode_umi("AAAT")], 4))
-        above_sum, _ = uc.ranked_neighbour_reads(keys, np.array([7, 7]), 4)
-        self.assertListEqual(above_sum.tolist(), [0, 0])
+        for count in (1, 2, 10):
+            total, largest = uc.ranked_neighbour_reads(keys, np.array([count, count]), 4)
+            self.assertListEqual(total.tolist(), [0, count])
+            self.assertListEqual(largest.tolist(), [0, count])
+
+    def test_low_depth_ties_can_hide_genuine_neighbours(self):
+        # A two-read molecule split by one sequencing error looks identical
+        # to two real adjacent singleton UMIs. Keep this limitation visible.
+        sites = np.repeat(np.arange(1000), 2)
+        base = np.random.default_rng(128).integers(0, 4**8, 1000)
+        umis = np.column_stack([base, base ^ 1]).ravel()
+        keep, model = uc.correct(sites, umis, np.ones_like(sites), 8)
+        self.assertTrue(model["default_error_rate_used"])
+        self.assertEqual(keep.sum(), 1000)
+        np.testing.assert_array_equal(umis[keep], base & ~1)
+        # If the two tags dominate the entire library, the fitted base
+        # composition gives a high chance of genuine neighbours.
+        biased = np.tile([uc.encode_umi("AAAAAAAC"), uc.encode_umi("AAAAAAAA")], 1000)
+        keep, _ = uc.correct(sites, biased, np.ones_like(sites), 8)
+        self.assertTrue(keep.all())
 
     def test_sums_and_maxima_of_several_neighbours(self):
         umis = [uc.encode_umi(u) for u in ("AAAA", "AAAC", "CAAA", "ACAA")]
@@ -238,7 +255,7 @@ class TestRealUmiProbabilities(unittest.TestCase):
         self.assertLess(p_real[1], 1e-3)
         self.assertAlmostEqual(real[0], 1, delta=1e-3)
 
-    def test_neighbours_with_equal_reads_are_both_real(self):
+    def test_ten_reads_each_support_two_real_molecules(self):
         p_real, _ = _p_real([0, 0], [self.parent, self.child], [10, 10])
         self.assertGreater(p_real.min(), 0.999)
 
@@ -334,7 +351,7 @@ class TestSimulatedLibraries(unittest.TestCase):
     same simulations: within 1.5% at 5' ends with up to 1,000 molecules and 2%
     at busier ones, except with 0.4% errors and 25 reads per molecule, where
     busy 5' ends get up to 10% too many (9.5% for the reference with these UMI
-    bases); without errors, no real UMI is lost.
+    bases). Without errors, allow small losses from chance neighbours.
     """
 
     def test_8_nt_umis(self):
@@ -358,3 +375,13 @@ class TestSimulatedLibraries(unittest.TestCase):
                             self.assertLessEqual(ratio, 1)
                         else:
                             self.assertLess(abs(ratio - 1), bound)
+
+    def test_site_errors_at_low_depth(self):
+        # Redrawing zeros gives mean depths of two and five. Check errors
+        # per site so overcounts cannot cancel undercounts across ends.
+        for k, rate, limit in [(1, 0.0017, 0.02), (4, 0.0017, 0.018), (4, 0.004, 0.04)]:
+            rng = np.random.default_rng([20261215, 1, k, int(rate * 10000)])
+            size, truth, sites, umis, reads = simulate_library(rng, k, rate)
+            keep, _ = uc.correct(sites, umis, reads, 8)
+            observed = np.bincount(sites[keep], minlength=len(size))
+            self.assertLess(np.abs(observed - truth)[size <= 1000].mean(), limit)

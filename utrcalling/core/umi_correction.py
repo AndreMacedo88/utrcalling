@@ -26,8 +26,7 @@ them, per library (BAM file):
 
 At a sparse 5' end a UMI next to a much larger one is almost surely an error;
 at a busy 5' end most UMIs have neighbours by chance, and a UMI is an error
-only if its few reads fit that explanation better. The "directional" method of
-UMI-tools merges every such neighbour, so it undercounts busy 5' ends.
+only if its few reads fit that explanation better.
 
 UMIs are integers, 2 bits per base, the first base in the most significant
 bits (A=0, C=1, G=2, T=3); UMIs with N are -1 and are always kept, outside the
@@ -45,6 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+ALGORITHM = "cap_phospho_ranked_v1"
 _DIGITS = str.maketrans("ACGT", "0123")
 # The UMI error rate per base when no 5' end can measure it (a small library).
 DEFAULT_ERROR_RATE = 1e-3
@@ -162,7 +162,8 @@ def ranked_neighbour_reads(
     """Per UMI, the summed and the largest reads of its higher-ranked one-base neighbours.
 
     Neighbours are UMIs of the same 5' end. One ranks above a UMI if it has
-    strictly more reads. The nucleotide ordering conveys no evidence of an error.
+    more reads, or as many and a smaller encoded value. In a tie this lets
+    the error model consider one direction without counting reciprocal errors.
 
     Args:
         keys: Sorted unique keys, ``site << 2 * umi_length | UMI``.
@@ -179,7 +180,7 @@ def ranked_neighbour_reads(
             index = np.minimum(np.searchsorted(keys, other), len(keys) - 1)
             found = keys[index] == other
             other_reads = reads[index]
-            above = found & (other_reads > reads)
+            above = found & ((other_reads > reads) | ((other_reads == reads) & (other < keys)))
             above_reads = np.where(above, other_reads, 0)
             above_sum += above_reads
             np.maximum(above_max, above_reads, out=above_max)

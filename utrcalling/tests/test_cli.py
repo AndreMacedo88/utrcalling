@@ -813,6 +813,7 @@ class TestCountRecordsTheUtrEnd(unittest.TestCase):
     def test_umi_error_correction(self):
         info = self._count("bulk_5prime", umi_length=8, umi_error_correction=True)
         self.assertIs(info["umi_error_correction"], True)
+        self.assertEqual(info["umi_error_algorithm"], "cap_phospho_ranked_v1")
         models = info["umi_error_model"]
         self.assertListEqual(
             list(models.columns),

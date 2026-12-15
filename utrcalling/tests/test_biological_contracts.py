@@ -553,6 +553,31 @@ class MappingContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fractions"):
             pc.check_raw_counts(a)
 
+    def test_corrected_mappings_and_matrices_cannot_mix_algorithms(self):
+        for sample in ("S1", "S2"):
+            bam(pair("read_ACGTACGT", 1040, 1090), sample)
+        data = run(
+            region(f=G5),
+            "bulk_5prime",
+            "-i --umi-length 8 --umi-error-correction",
+            inputs="S1.bam S2.bam",
+            csv="sample_id\nS1\nS2\n",
+        )
+        self.assertEqual(data.X.sum(), 2)
+        files = sorted(Path("intermediate").glob("UTR_sizes_counts_*.parquet"))
+        base = "count intermediate/utr_reference_regions.parquet -p bulk_5prime -A a.csv -c "
+        restored = cli(base + str(files[0]))
+        self.assertEqual(restored.uns["utrcalling"]["umi_error_algorithm"], "cap_phospho_ranked_v1")
+        old = pd.read_parquet(files[1])
+        del old.attrs["mapping_settings"]["umi_error_algorithm"]
+        old.to_parquet("old.parquet")
+        with self.assertRaises(SystemExit):
+            cli(base + str(files[0]) + " old.parquet")
+        legacy = cli(base + "old.parquet")
+        self.assertNotIn("umi_error_algorithm", legacy.uns["utrcalling"])
+        with self.assertRaisesRegex(ValueError, "umi_error_algorithm"):
+            ap.concatenate_adata([legacy, restored])
+
     def test_concatenation_validates_anchors(self):
         from utrcalling.core import provenance
 

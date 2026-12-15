@@ -102,12 +102,17 @@ def count_sites(
                 "Mapping reference, protocol, cell list or sample assignment differs. "
                 "Use the original sample sheet or remap with this version."
             )
-        if any(
-            frame.attrs.get("mapping_settings") != frames[0].attrs.get("mapping_settings")
-            or frame.attrs.get("strandedness") != frames[0].attrs.get("strandedness")
-            for frame in frames
-        ):
-            raise SettingsError("Input mappings disagree on deduplication or strandedness.")
+    # Older corrected files may have no source manifest or algorithm ID.
+    # Never label their molecules with another file's correction settings.
+    if any(
+        frame.attrs.get("mapping_settings") != frames[0].attrs.get("mapping_settings")
+        or frame.attrs.get("strandedness") != frames[0].attrs.get("strandedness")
+        for frame in frames
+    ):
+        raise SettingsError(
+            "Input mappings disagree on deduplication or strandedness. "
+            "Remap all inputs with the same UMI correction algorithm and settings."
+        )
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
     umi_error_models = [frame.attrs.get("umi_error_model") for frame in frames]

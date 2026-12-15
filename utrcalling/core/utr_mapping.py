@@ -875,6 +875,7 @@ def mapping_settings(protocol: Protocol) -> dict[str, str | int | bool]:
         settings["umi_length"] = "any" if protocol.umi_length is None else protocol.umi_length
     if protocol.umi_error_correction:
         settings["umi_error_correction"] = True
+        settings["umi_error_algorithm"] = umi_correction.ALGORITHM
     return settings
 
 

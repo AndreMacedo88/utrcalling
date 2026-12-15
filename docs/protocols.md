@@ -85,11 +85,9 @@ utrcalling run genes.gtf.gz -a S1.bam S2.bam -A samples.csv -f five_prime_utr \
     -p bulk_5prime --umi-length 8 --umi-error-correction -r -o tss.h5ad
 ```
 
-Merging every UMI into a neighbour with more reads, as the "directional"
-method of UMI-tools does, fails at busy 5' ends: there almost every UMI has a
-neighbour one base away by chance, and directional keeps a fraction of the
-molecules. So utrcalling weighs, for each UMI next to one with more reads,
-two explanations, with models fitted on each BAM file:
+At busy 5' ends many real UMIs have a neighbour one base away by chance.
+For each UMI with a higher-ranked neighbour, utrcalling weighs two
+explanations using models fitted on each BAM file.
 
 - **an error**: its few reads are errors in the reads of its neighbours. The
   error rate per base is measured at 5' ends with 2 to 10 UMIs, from UMIs one
@@ -100,12 +98,20 @@ two explanations, with models fitted on each BAM file:
   used (synthesised random bases are uneven: each position's base frequencies
   are measured), and it has this many reads.
 
-Equally supported neighbours provide no evidence for correcting each other.
-Each UMI gets the chance that it is a molecule; UMIs with more than 10 reads,
-or no neighbour with more reads, are molecules. Each 5' end keeps the round(sum
+More reads rank first. Among tied neighbours, the alphabetically earlier
+UMI ranks first so only one direction of error is considered. Two reads of
+one molecule can split into two singletons after a sequencing error. Two
+genuine neighbouring singletons can look identical and may be undercounted.
+The model estimates the probability of each UMI being real. UMIs with more
+than 10 reads or no higher-ranked neighbour are kept. Each 5' end keeps the round(sum
 of the chances) UMIs most likely to be molecules, so that counts stay whole
 numbers. In simulated libraries (8-nt UMIs, 0.1% errors per base) the counts
 are within 1.5% of the true distinct UMIs, at sparse and busy 5' ends alike.
+
+Since 6.0.1, corrected mappings and matrices record
+`umi_error_algorithm=cap_phospho_ranked_v1`. Version 6.0.0 required
+strictly more reads. Remap corrected inputs together before combining
+different versions. A missing identifier means the rule is unverified.
 The model of each BAM file (its error rate, the share of the UMI space its
 UMIs use, the UMIs removed) is in the matrix's provenance (see
 [](outputs.md)).

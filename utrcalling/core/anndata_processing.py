@@ -247,7 +247,15 @@ def concatenate_adata(
         A single concatenated AnnData with sparse ``.X``.
     """
     records = [provenance.recorded(adata) for adata in adata_list]
-    for field in ("matrix", "utr_end", "summarization_level", "genome", "protocol_platform"):
+    for field in (
+        "matrix",
+        "utr_end",
+        "summarization_level",
+        "genome",
+        "protocol_platform",
+        "umi_error_correction",
+        "umi_error_algorithm",
+    ):
         if len({record.get(field) for record in records}) > 1:
             raise ValueError(f"Incompatible {field} across matrices.")
     if not pd.Index(np.concatenate([adata.obs_names for adata in adata_list])).is_unique:
