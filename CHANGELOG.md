@@ -3,7 +3,10 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
-## [Unreleased]
+## [6.2.0] - 2026-12-16
+
+This release changes only what `run` and `map-reads` report when a GTF
+lacks the selected UTR feature. Counts and matrices are identical to 6.1.0's.
 
 ### Changed
 
