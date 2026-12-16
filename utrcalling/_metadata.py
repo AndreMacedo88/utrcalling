@@ -1,3 +1,3 @@
-__version__ = "6.2.0"
+__version__ = "6.3.0.dev0"
 __author__ = "André Lopes Martins Macedo"
 __license__ = "BSD-3-Clause"
