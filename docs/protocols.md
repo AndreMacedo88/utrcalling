@@ -163,6 +163,9 @@ uses `UTR` for both ends and includes a stop codon in a UTR interval.
 
 The two sources are never pooled. If only part of a reference has
 end-specific features, inspect which transcripts each source covers.
+If the GTF has no rows of the selected feature, the error lists the
+feature types it has and, when the file marks its UTRs the other way,
+the `-f` that fits.
 For a GTF with generic rows only, the usual command works unchanged.
 
 ```bash

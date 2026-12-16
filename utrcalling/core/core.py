@@ -83,17 +83,25 @@ def prepare_utr_reference_regions(
 
     Returns:
         A DataFrame of merged, non-overlapping UTR regions indexed by utr_name.
+
+    Raises:
+        utr_reference.MissingFeatureError: If the GTF has no rows of *feature*
+            (nor generic UTR rows, when they are classified). The message
+            names the --feature that fits the GTF, if one does.
     """
     from utrcalling.core import generic_utr
 
     generic = feature.casefold() == "utr"
+    use_generic = generic or feature == f"{generic_utr_end}_utr"
     settings: dict[str, Any] = {}
     utr = pd.DataFrame() if generic else utr_reference.read_gtf(gtf, feature)
-    if generic or (utr.empty and feature == f"{generic_utr_end}_utr"):
+    if utr.empty and use_generic:
         utr, settings = generic_utr.classify(gtf, generic_utr_end or "")
     if utr.empty:
-        raise ValueError(
-            f"No {feature} features found. Check GTF column 3 and the reference assembly."
+        raise utr_reference.MissingFeatureError(
+            utr_reference.missing_feature_message(
+                gtf, feature, generic_utr_end if use_generic else None
+            )
         )
     missing = {"gene_id", "transcript_id"}.difference(utr.columns)
     if missing:

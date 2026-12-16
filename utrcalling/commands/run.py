@@ -42,7 +42,7 @@ from utrcalling.commands.options import (
     UmiLength,
     create_protocol,
     noncoding_ends,
-    selected_feature,
+    reference_regions,
     umi_settings,
     utr_extension,
 )
@@ -137,12 +137,10 @@ def run(
 
     # Get UTR reference data from the organisms GTF annotation file
     logger.info("Preparing utr reference regions")
-    utr_reference_regions = core.prepare_utr_reference_regions(
+    utr_reference_regions = reference_regions(
         utr_annotation,
-        selected_feature(feature, protocol_),
-        generic_utr_end=protocol_.utr_end
-        if feature is None or feature.casefold() == "utr"
-        else None,
+        feature,
+        protocol_,
         store=store_intermediate,
         extension=utr_extension(extend_utrs, extension_gap, protocol_, alignments),
         noncoding=noncoding_ends(include_noncoding, noncoding_biotypes, protocol_),

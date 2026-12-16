@@ -56,7 +56,8 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
 
     Scan a plain or compressed GTF once. Keep only the necessary fields,
     regardless of feature order. Never infer a boundary from a different
-    transcript, including another isoform of the same gene.
+    transcript, including another isoform of the same gene. A GTF without
+    any UTR rows gives an empty table, which the caller explains.
     """
     if utr_end not in ("five_prime", "three_prime"):
         raise ValueError("Generic UTR rows require a five_prime or three_prime end.")
@@ -65,6 +66,7 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
     partial = "cds_start_NF" if five_prime else "cds_end_NF"
     transcripts: defaultdict[tuple[str, str, str, str], _Transcript] = defaultdict(_Transcript)
     rejected: Counter[str] = Counter()
+    utr_rows = 0
     opener = gzip.open if str(gtf).endswith(".gz") else open
     with opener(gtf, "rt") as source:
         for line in source:
@@ -75,6 +77,8 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
                 continue
             chrom, _, kind, lo, hi, score, strand, _, attrs = cols
             kind = kind.lower()
+            if kind == "utr":
+                utr_rows += 1
             invalid = partial in attrs or "bicistronic" in attrs
             if kind == "transcript" and not invalid:
                 continue
@@ -104,6 +108,8 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
             elif kind == "utr":
                 name = _GENE_NAME.search(attrs)
                 model.utrs.append((*coords, score, name[1] if name else gene[1]))
+    if utr_rows == 0:
+        return pd.DataFrame(), {}
     rows = []
     for (chrom, strand, gene_id, transcript_id), model in transcripts.items():
         if not model.utrs:

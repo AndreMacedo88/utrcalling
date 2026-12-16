@@ -2,6 +2,7 @@
 
 import contextlib
 import gzip
+import io
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from utrcalling import runtime
-from utrcalling.core import core, generic_utr
+from utrcalling.core import core, generic_utr, utr_reference
 from utrcalling.tests.test_biological_contracts import (
     G3,
     G5,
@@ -186,8 +187,64 @@ class TestGenericUTR(unittest.TestCase):
         bam([aln("generic", 1040), aln("explicit", 1550)])
         self.assertEqual(run(gtf).var.utr_size.tolist(), [78])
         self.assertEqual(run(gtf, options="-f UTR").var.utr_size.tolist(), [68])
-        with self.assertRaisesRegex(ValueError, "No three_prime_utr"):
-            run(_coding() + line("UTR", 1001, 1100), options="-f three_prime_utr")
+
+    def _refusal(self, gtf, mode="truseq", options=""):
+        """Run `run` on *gtf*: its exit code and its error, on one line."""
+        bam(pair("a", 1040, 1090) if mode == "bulk_5prime" else [aln("a", 1040)])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as stop:
+            run(gtf, mode, options)
+        return stop.exception.code, " ".join(stderr.getvalue().replace("│", " ").split())
+
+    def test_explicit_end_feature_on_a_gencode_gtf_names_the_generic_feature(self):
+        """GENCODE marks both ends as UTR: -f three_prime_utr finds nothing, and says why."""
+        for mode, feature, end, codon in [
+            ("truseq", G3, "3'", "stop"),
+            ("bulk_5prime", G5, "5'", "start"),
+        ]:
+            with self.subTest(feature=feature):
+                code, error = self._refusal(
+                    _coding() + line("UTR", 801, 901) + line("UTR", 998, 1100),
+                    mode,
+                    f"-f {feature}",
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(
+                    f"genes.gtf has no {feature} rows: like GENCODE and Cell Ranger GTFs, it "
+                    "marks the UTRs of both ends as UTR. Leave out -f/--feature, or use -f UTR: "
+                    f"utrcalling then takes the {end} UTRs from these rows, by each "
+                    f"transcript's CDS and {codon} codon.",
+                    error,
+                )
+                self.assertNotIn("Traceback", error)
+
+    def test_generic_feature_on_an_ensembl_gtf_names_the_explicit_feature(self):
+        code, error = self._refusal(region(), options="-f UTR")
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "genes.gtf has no generic UTR rows to classify, but it has three_prime_utr rows "
+            "(Ensembl style). Leave out -f/--feature, or use -f three_prime_utr.",
+            error,
+        )
+
+    def test_gtf_without_utrs_lists_its_feature_types(self):
+        """Without -f, both the explicit and the generic rows were looked for."""
+        code, error = self._refusal(line("exon", 1001, 1100) + _coding())
+        self.assertEqual(code, 2)
+        self.assertIn(
+            "genes.gtf has no three_prime_utr or generic UTR rows. Its feature types "
+            "(column 3) are: CDS, exon, start_codon, stop_codon. Check -f/--feature, and that "
+            "this is the GTF you meant.",
+            error,
+        )
+
+    def test_gtf_without_utr_rows_classifies_to_an_empty_table(self):
+        """The caller, which knows the feature asked for, explains it."""
+        data, settings = self._classified(line("exon", 1001, 1100) + _coding())
+        self.assertTrue(data.empty)
+        self.assertEqual(settings, {})
+        with self.assertRaisesRegex(utr_reference.MissingFeatureError, "no UTR rows"):
+            core.prepare_utr_reference_regions("ref.gtf", "UTR", generic_utr_end="three_prime")
 
     def test_five_prime_map_reads_uses_protocol_end(self):
         bam(pair("f_ACGTACGT", 840, 890) + pair("r_ACGTACGT", 1040, 1090))

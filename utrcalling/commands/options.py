@@ -24,6 +24,8 @@ from utrcalling.core.peak_calling.settings import (
 )
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from utrcalling.core.protocol import Protocol
     from utrcalling.core.utr_extension import Extension as UtrExtension
     from utrcalling.core.utr_reference import Noncoding
@@ -209,6 +211,39 @@ def selected_feature(feature: str | None, protocol: Protocol) -> str:
             f"This protocol measures {expected}, incompatible with --feature {feature}"
         )
     return feature or expected
+
+
+def reference_regions(
+    gtf: str,
+    feature: str | None,
+    protocol_: Protocol,
+    store: bool,
+    extension: UtrExtension | None,
+    noncoding: Noncoding | None,
+) -> pd.DataFrame:
+    """The UTR reference of `run` and `map-reads`, for the --feature given.
+
+    Without --feature, the protocol's end-specific rows, or its end of the
+    generic UTR rows if the GTF has none; with -f UTR, the generic rows.
+
+    Raises:
+        SettingsError: If --feature is for the other end, or the GTF has no
+            rows of it; the message names the --feature that fits the GTF.
+    """
+    from utrcalling.core import core, utr_reference
+
+    generic = feature is None or feature.casefold() == "utr"
+    try:
+        return core.prepare_utr_reference_regions(
+            gtf,
+            selected_feature(feature, protocol_),
+            store=store,
+            extension=extension,
+            noncoding=noncoding,
+            generic_utr_end=protocol_.utr_end if generic else None,
+        )
+    except utr_reference.MissingFeatureError as error:
+        raise SettingsError(str(error)) from error
 
 
 def create_protocol(platform: str, version: int, **settings: Any) -> Protocol:

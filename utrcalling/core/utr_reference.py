@@ -11,7 +11,9 @@ import gzip
 import heapq
 import io
 import re
+from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
@@ -78,6 +80,70 @@ def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
         table[name] = values
     logger.info("Finished reading the GTF file")
     return table
+
+
+class MissingFeatureError(ValueError):
+    """A GTF without rows of the UTR feature asked for."""
+
+
+# The codon that tells each end-specific feature's part of generic UTR rows.
+_CLASSIFIED_ENDS = {"three_prime_utr": ("3'", "stop"), "five_prime_utr": ("5'", "start")}
+# How many feature types a missing-feature message lists.
+_LISTED_TYPES = 20
+
+
+def feature_types(gtf_file: str | Path) -> Counter[str]:
+    """Count the rows of each feature type (column 3) of a GTF file."""
+    opener = gzip.open if str(gtf_file).endswith(".gz") else open
+    with opener(gtf_file, "rt") as gtf:
+        return Counter(
+            fields[2]
+            for fields in (line.split("\t", 8) for line in gtf if not line.startswith("#"))
+            if len(fields) == 9
+        )
+
+
+def missing_feature_message(gtf_file: str | Path, feature: str, utr_end: str | None) -> str:
+    """Explain why a GTF gave no UTR rows, and which --feature would give some.
+
+    Args:
+        gtf_file: Path to the GTF annotation file (plain or gzipped).
+        feature: The feature asked for, such as ``three_prime_utr`` or ``UTR``.
+        utr_end: The end whose generic ``UTR`` rows were classified too, or
+            None if only *feature* was read.
+
+    Returns:
+        The message, naming the feature types the GTF has. GENCODE and Cell
+        Ranger GTFs, whose UTRs are generic ``UTR`` rows, get the --feature
+        that classifies them; Ensembl GTFs given ``-f UTR`` get theirs.
+    """
+    types = feature_types(gtf_file)
+    if not types:
+        return f"{gtf_file} has no GTF rows (9 tab-separated columns)."
+    # Generic rows are classified in any case, explicit ones read as spelled.
+    present = {kind.casefold() for kind in types}
+    if utr_end is not None and feature.casefold() == "utr" and f"{utr_end}_utr" in types:
+        return (
+            f"{gtf_file} has no generic UTR rows to classify, but it has {utr_end}_utr rows "
+            f"(Ensembl style). Leave out -f/--feature, or use -f {utr_end}_utr."
+        )
+    if utr_end is None and feature in _CLASSIFIED_ENDS and "utr" in present:
+        end, codon = _CLASSIFIED_ENDS[feature]
+        return (
+            f"{gtf_file} has no {feature} rows: like GENCODE and Cell Ranger GTFs, it marks "
+            "the UTRs of both ends as UTR. Leave out -f/--feature, or use -f UTR: utrcalling "
+            f"then takes the {end} UTRs from these rows, by each transcript's CDS and {codon} codon."
+        )
+    if utr_end is not None and feature.casefold() != "utr":
+        feature = f"{feature} or generic UTR"
+    names = sorted(types, key=str.casefold)
+    listed = ", ".join(names[:_LISTED_TYPES])
+    if len(names) > _LISTED_TYPES:
+        listed += f" and {len(names) - _LISTED_TYPES} more"
+    return (
+        f"{gtf_file} has no {feature} rows. Its feature types (column 3) are: {listed}. "
+        "Check -f/--feature, and that this is the GTF you meant."
+    )
 
 
 def read_exons(gtf_file: str, transcripts: bool = False) -> pd.DataFrame:

@@ -3,6 +3,20 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [Unreleased]
+
+### Changed
+
+- When the GTF has no rows of the selected UTR feature, `run` and `map-reads`
+  stop with a short error instead of a traceback. The error lists the
+  feature types the GTF has. If the file only marks its UTRs the other
+  way, it gives the `-f` that fits:
+  - GENCODE and Cell Ranger GTFs mark both ends as generic `UTR`. With
+    `-f three_prime_utr` or `-f five_prime_utr`, leave out `-f` or use
+    `-f UTR`.
+  - Ensembl GTFs have end-specific rows. With `-f UTR`, leave out `-f` or
+    use the end-specific feature.
+
 ## [6.1.0] - 2026-12-15
 
 ### Added

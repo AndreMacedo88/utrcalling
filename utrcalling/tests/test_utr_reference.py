@@ -104,6 +104,83 @@ class TestReadGtf(unittest.TestCase):
         self.assertListEqual([table.gene_id[0], table.gene_name[0]], ["G", "A-1"])
 
 
+class TestMissingFeatureMessage(unittest.TestCase):
+    """What a GTF without the feature asked for has instead (the cases `run` meets
+    are in test_generic_utr.py)."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.path = self.dir / "genes.gtf"
+
+    def _write(self, *features: str) -> None:
+        self.path.write_text(
+            "".join(f'1\tref\t{kind}\t1\t9\t.\t+\t.\tgene_id "G";\n' for kind in features)
+        )
+
+    def test_feature_types_count_rows_and_skip_comments_and_short_lines(self) -> None:
+        text = (
+            '#!genome-build GRCm39\n1\tref\tUTR\t1\t9\t.\t+\t.\tgene_id "G";\n'
+            '1\tref\tCDS\t10\t20\t.\t+\t0\tgene_id "G";\n'
+            '1\tref\tUTR\t21\t30\t.\t+\t.\tgene_id "G";\nnot\ta\tGTF row\n'
+        )
+        gz = self.dir / "genes.gtf.gz"
+        with gzip.open(gz, "wt") as handle:
+            handle.write(text)
+        self.path.write_text(text)
+        for path in (self.path, gz):
+            self.assertEqual(utr_reference.feature_types(path), {"UTR": 2, "CDS": 1})
+
+    def test_file_without_gtf_rows(self) -> None:
+        self.path.write_text("#!genome-build GRCm39\n")
+        self.assertEqual(
+            utr_reference.missing_feature_message(self.path, "three_prime_utr", "three_prime"),
+            f"{self.path} has no GTF rows (9 tab-separated columns).",
+        )
+
+    def test_explicit_features_are_listed_against_the_gtf_types(self) -> None:
+        """Only the end-specific features point at the generic rows."""
+        self._write("UTR", "exon", "CDS")
+        self.assertEqual(
+            utr_reference.missing_feature_message(self.path, "3UTR", None),
+            f"{self.path} has no 3UTR rows. Its feature types (column 3) are: CDS, exon, UTR. "
+            "Check -f/--feature, and that this is the GTF you meant.",
+        )
+        self._write("exon", "CDS")
+        self.assertEqual(
+            utr_reference.missing_feature_message(self.path, "three_prime_utr", None),
+            f"{self.path} has no three_prime_utr rows. Its feature types (column 3) are: "
+            "CDS, exon. Check -f/--feature, and that this is the GTF you meant.",
+        )
+
+    def test_generic_feature_names_explicit_rows_only_as_they_are_read(self) -> None:
+        """Explicit features are read case-sensitively, generic UTR rows in any case."""
+        self._write("five_prime_utr", "exon")
+        self.assertIn(
+            "but it has five_prime_utr rows (Ensembl style). Leave out -f/--feature, or use "
+            "-f five_prime_utr.",
+            utr_reference.missing_feature_message(self.path, "utr", "five_prime"),
+        )
+        self._write("Five_Prime_UTR", "exon")
+        self.assertEqual(
+            utr_reference.missing_feature_message(self.path, "utr", "five_prime"),
+            f"{self.path} has no utr rows. Its feature types (column 3) are: exon, "
+            "Five_Prime_UTR. Check -f/--feature, and that this is the GTF you meant.",
+        )
+        self._write("utr", "CDS")
+        self.assertIn(
+            "has no five_prime_utr rows: like GENCODE",
+            utr_reference.missing_feature_message(self.path, "five_prime_utr", None),
+        )
+
+    def test_long_lists_of_types_are_cut(self) -> None:
+        self._write(*(f"type{i:02d}" for i in range(25)))
+        message = utr_reference.missing_feature_message(self.path, "exon", None)
+        self.assertIn("are: type00, type01,", message)
+        self.assertIn("type19 and 5 more. Check", message)
+        self.assertNotIn("type20", message)
+
+
 class TestExtractFeature(unittest.TestCase):
     def setUp(self) -> None:
         path = "./test_data/test_mus_musculus_GRCm38_102.gtf"
