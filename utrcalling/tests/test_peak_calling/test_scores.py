@@ -90,7 +90,7 @@ class TestPasScore(unittest.TestCase):
         )
         self.assertEqual(tables["chr.fa"].pas.iloc[0], expected[0])
         (tmpdir / "other.fa").write_text(">NC_000067.7\nACGT\n")
-        with self.assertRaisesRegex(ValueError, "same genome assembly"):
+        with self.assertRaisesRegex(ValueError, "none of the matrix's chromosomes .* assembly"):
             pca.score_bandwidths(adata, genome=str(tmpdir / "other.fa"), bandwidths=[1])
 
     def test_utrs_without_a_hexamer_score_0_but_count(self):
@@ -327,7 +327,7 @@ class TestKnownSitesScore(InitiatorData):
 
     def test_another_assembly_is_refused(self):
         self.known.write_text("NC_000067.7\t100\t101\ttss\t0\t+\n")
-        with self.assertRaisesRegex(ValueError, "same genome assembly"):
+        with self.assertRaisesRegex(ValueError, "none of the matrix's chromosomes .* assembly"):
             self._known_table([1])
 
 
@@ -343,7 +343,9 @@ class TestScoreClass(unittest.TestCase):
             "with --genome",
         ):
             scores.score_class("pas", three_prime)
-        with self.assertRaisesRegex(FileNotFoundError, "--known-sites missing.bed: no such file"):
+        with self.assertRaisesRegex(
+            FileNotFoundError, "no file at missing.bed, which --known-sites gives"
+        ):
             scores.score_class(
                 "known-sites", ScoreContext(utr_end="five_prime", known_sites="missing.bed")
             )

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from array import array
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from functools import partial
 from itertools import compress
 from typing import TYPE_CHECKING, Any, cast
@@ -23,7 +23,8 @@ import pysam
 # QOL tools
 from tqdm import tqdm as std_tqdm
 
-from utrcalling.core import barcode_filtering, helpers, umi_correction
+from utrcalling.core import barcode_filtering, helpers, inputs, umi_correction
+from utrcalling.core.errors import InputError, listed
 from utrcalling.core.helpers import (
     JOBLIB_DEFAULT_BACKEND,
     ensure_mapped_reads_dtypes,
@@ -371,9 +372,13 @@ def _process_interval_batch(
         # A modified Smart-seq BAM represents one sample, even when the
         # annotation table lists other samples from the same sequencing batch.
         if protocol.sample_names is None or bam_path not in protocol.sample_names:
-            raise ValueError(f"No sample_id matches the Smart-seq BAM {bam_path}.")
+            raise InputError(
+                f"No sample_id of the annotations file is in the path of {bam_path}: a "
+                "modified Smart-seq BAM file needs its sample's ID in its name or folder."
+            )
         sample = protocol.sample_names[bam_path]
         rows = protocol.annotations
+        # One row per sample: Protocol.get_sample_names refuses a sample listed twice.
         expected_barcode = rows.loc[
             rows[protocol._get_sample_column()].astype(str) == sample, protocol.barcode_column_name
         ].item()
@@ -752,6 +757,46 @@ def generate_utr_intervals(utr_regions: pd.DataFrame) -> dict[str, _IntervalData
     return intervals
 
 
+def check_alignments(bams: Sequence[str], chromosomes: Collection[str] | None = None) -> None:
+    """Check the BAM files before any work: each must be a BAM file with an index.
+
+    Args:
+        bams: The paths of the BAM files, as the user gave them.
+        chromosomes: The UTR reference's chromosomes, which each BAM file must
+            share at least one of; None to leave them unchecked.
+
+    Raises:
+        MissingFileError: If a BAM file does not exist.
+        InputError: If a file is not a BAM file, has no index, or shares no
+            chromosome with *chromosomes*.
+    """
+    for bam in bams:
+        file = inputs.require_file(bam, "BAM file")
+        verbosity = pysam.set_verbosity(0)  # htslib's own messages would repeat ours
+        try:
+            with pysam.AlignmentFile(str(file), "rb") as alignments:
+                indexed = alignments.has_index()
+                references = alignments.references
+        except (OSError, ValueError) as error:
+            kind = inputs.file_kind(file)
+            reason = f"it is {kind}" if kind else str(error)
+            raise InputError(f"{bam} could not be read as a BAM file: {reason}.") from error
+        finally:
+            pysam.set_verbosity(verbosity)
+        if not indexed:
+            raise InputError(
+                f"{bam} has no index (.bai) next to it: sort it if it is not, and index "
+                f"it with samtools index {bam}."
+            )
+        if chromosomes is not None and not set(references).intersection(chromosomes):
+            raise InputError(
+                f"{bam} shares no chromosome with the UTRs of the GTF: it has "
+                f"{listed(references)}, and the GTF {listed(sorted(chromosomes))}. Give the "
+                "GTF of the genome assembly that the reads were aligned to, with the same "
+                "chromosome names (chr1 is not 1)."
+            )
+
+
 def map_reads_to_utr(
     bam: str,
     intervals: dict[str, _IntervalData],
@@ -797,18 +842,17 @@ def map_reads_to_utr(
     interval_items = list(intervals.items())
     if isinstance(protocol, ProtocolTruseq):
         _fragment_limits(list(intervals.values()))
+    chromosomes = {iv.chrom for iv in intervals.values()}
+    check_alignments([bam], chromosomes)
     with pysam.AlignmentFile(bam, "rb") as source:
-        if not source.has_index():
-            raise ValueError(f"{bam} needs an index for coordinate queries")
-        common = set(source.references).intersection(iv.chrom for iv in intervals.values())
-        if not common:
-            raise ValueError(
-                f"{bam} shares no contigs with the UTR reference. Check the assembly and chromosome names."
-            )
-
-        absent = {iv.chrom for iv in intervals.values()} - common
+        absent = sorted(chromosomes - set(source.references))
         if absent:
-            logger.warning("Skipping %s reference contigs missing from %s", len(absent), bam)
+            logger.warning(
+                "%s lacks %s of the chromosomes with UTRs (%s): no read of it maps to their UTRs",
+                bam,
+                len(absent),
+                listed(absent),
+            )
     if parallel and len(interval_items) > 50:
         # Parallel path — split intervals across workers. Resolve n_jobs first
         # so batch sizing matches the worker count actually used.
@@ -867,8 +911,9 @@ def map_reads_to_utr(
         and mapping_stats["alignments"]
         and mapping_stats["other_mate"] == mapping_stats["alignments"]
     ):
-        raise ValueError(
-            f"{bam} contains no aligned R1 in the targets. 5prime10x needs paired alignments with R1."
+        raise InputError(
+            f"{bam} has no aligned read 1 (R1) in the UTRs, and 5prime10x measures the 5' "
+            "ends by it: give a BAM file of paired alignments, with read 1."
         )
     umi_error_model = None
     if protocol.umi_error_correction:

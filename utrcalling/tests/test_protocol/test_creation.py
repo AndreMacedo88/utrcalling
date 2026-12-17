@@ -444,11 +444,11 @@ class TestProtocolArgumentErrors(unittest.TestCase):
                 protocol.create(platform, version)
 
     def test_invalid_merge_method_lists_the_valid_ones(self):
-        with self.assertRaisesRegex(ValueError, "Must be one of: union, intersection"):
+        with self.assertRaisesRegex(ValueError, "expected one of union, intersection"):
             protocol.MergeMethod.from_str("average")
 
     def test_invalid_peak_calling_method_lists_the_valid_ones(self):
-        with self.assertRaisesRegex(ValueError, "Must be one of: kde, bypass"):
+        with self.assertRaisesRegex(ValueError, "expected one of kde, bypass"):
             protocol.PeakCallingMethod.from_str("gmm")
 
 
@@ -480,11 +480,13 @@ class TestProtocolSettingsFromText(unittest.TestCase):
                 self.assertIs(p.label_batches, expected)
 
     def test_other_words_are_refused(self):
-        with self.assertRaisesRegex(ValueError, "invalid truth value 'maybe'"):
+        with self.assertRaisesRegex(ValueError, "'maybe': expected true or false"):
             protocol.create("10x", 3, annotations=self.annotations, label_batches="maybe")
 
     def test_labelling_batches_needs_a_batch_column(self):
-        with self.assertRaisesRegex(KeyError, "batch information"):
+        with self.assertRaisesRegex(
+            ValueError, "-L true labels each barcode with its batch, .* no batch column"
+        ):
             protocol.create(
                 "10x", 3, annotations=pd.DataFrame({"barcode": ["AAAA"]}), label_batches=True
             )
@@ -500,7 +502,7 @@ class TestSampleIdsOfBams(unittest.TestCase):
     """Bulk and CapSeq protocols find each annotated sample_id in the BAM paths."""
 
     def test_a_sample_id_found_in_two_bams_raises(self):
-        with self.assertRaisesRegex(ValueError, "uniquely identifiable"):
+        with self.assertRaisesRegex(ValueError, "is in the paths of several BAM files"):
             protocol.create(
                 "truseq",
                 1,
@@ -508,9 +510,35 @@ class TestSampleIdsOfBams(unittest.TestCase):
                 alignments=["/data/S1/rep1.bam", "/data/S1/rep2.bam"],
             )
 
+    def test_a_bam_path_with_two_sample_ids_raises(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"^/data/S1/rep1.bam holds several sample_ids of the annotations file "
+            r"\(S1 and rep1\): give each sample an ID",
+        ):
+            protocol.create(
+                "truseq",
+                1,
+                annotations=pd.DataFrame({"sample_id": ["S1", "rep1"]}),
+                alignments=["/data/S1/rep1.bam"],
+            )
+
+    def test_a_sample_listed_twice_raises(self):
+        with self.assertRaisesRegex(
+            ValueError, "^The annotations file lists the sample_id S1 more than once: list"
+        ):
+            protocol.create(
+                "truseq",
+                1,
+                annotations=pd.DataFrame({"sample_id": ["S1", "S1"]}),
+                alignments=["/data/S1.bam"],
+            )
+
     def test_a_missing_sample_id_column_says_what_is_needed(self):
         # Used to fail with a bare "index 0 is out of bounds".
-        with self.assertRaisesRegex(ValueError, "supply a column for `sample_id`"):
+        with self.assertRaisesRegex(
+            ValueError, "has no sample_id column, which ProtocolTruseq needs"
+        ):
             protocol.create(
                 "truseq",
                 1,
@@ -519,7 +547,7 @@ class TestSampleIdsOfBams(unittest.TestCase):
             )
 
     def test_two_sample_id_columns_raise(self):
-        with self.assertRaisesRegex(ValueError, "Too many columns"):
+        with self.assertRaisesRegex(ValueError, "several sample_id columns"):
             protocol.create(
                 "truseq",
                 1,
@@ -602,7 +630,9 @@ class TestProtocolClass(unittest.TestCase):
                 self.assertIs(type(made), protocol.protocol_class(platform, version))
 
     def test_unsupported_versions(self):
-        with self.assertRaisesRegex(NotImplementedError, "5prime10x version 2"):
+        with self.assertRaisesRegex(
+            NotImplementedError, "5prime10x has no protocol version 2: give -v/--protocol-version 1"
+        ):
             protocol.protocol_class("5prime10x", 2)
 
     def test_template_switching_oligos_of_the_five_prime_protocols(self):
@@ -634,7 +664,9 @@ class TestProtocolClass(unittest.TestCase):
         for (platform, version), protocol_class in expected.items():
             with self.subTest(platform=platform):
                 self.assertIs(protocol.protocol_class(platform, version), protocol_class)
-        with self.assertRaisesRegex(NotImplementedError, "Protocol for nanopore version 1"):
+        with self.assertRaisesRegex(
+            NotImplementedError, "Unknown protocol platform 'nanopore': expected one of 10x, "
+        ):
             protocol.protocol_class("nanopore", 1)
 
     def test_the_utr_end_of_each_protocol(self):
@@ -664,8 +696,18 @@ class TestAnAddedProtocol(unittest.TestCase):
         protocol.PROTOCOLS.register("nanopore", {1: ProtocolNanopore})
         self.addCleanup(protocol.PROTOCOLS.unregister, "nanopore")
         self.assertIs(protocol.protocol_class("nanopore", 1), ProtocolNanopore)
-        with self.assertRaisesRegex(NotImplementedError, "nanopore version 2"):
+        with self.assertRaisesRegex(NotImplementedError, "nanopore has no protocol version 2"):
             protocol.protocol_class("nanopore", 2)
+
+    def test_unknown_platforms_list_the_added_ones_after_utrcallings_own(self):
+        protocol.PROTOCOLS.register("nanopore", ProtocolNanopore)
+        self.addCleanup(protocol.PROTOCOLS.unregister, "nanopore")
+        self.assertEqual(protocol.platform_names()[:2], ["10x", "smartseq"])
+        self.assertEqual(protocol.platform_names()[-2:], ["bulk_5prime", "nanopore"])
+        with self.assertRaises(protocol.UnknownProtocolError) as refusal:
+            protocol.create("11x", 3)
+        self.assertIsInstance(refusal.exception, ValueError)  # a SettingsError
+        self.assertTrue(str(refusal.exception).endswith("bulk_pe, bulk_5prime, nanopore."))
 
     def test_utrcallings_own_names_stay(self):
         with self.assertRaisesRegex(ValueError, "'10x' is utrcalling's own"):

@@ -97,7 +97,7 @@ class TestUmiLengthSetting(unittest.TestCase):
         for platform, version in [("10x", 3), ("5prime10x", 1), ("standard_10x", 3)]:
             with (
                 self.subTest(platform=platform),
-                self.assertRaisesRegex(ValueError, "takes no UMI length"),
+                self.assertRaisesRegex(ValueError, "takes no --umi-length"),
             ):
                 _create(platform, version, umi_length=10)
         # None, the default, is no setting for them.

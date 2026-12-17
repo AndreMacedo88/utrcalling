@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from utrcalling.core.errors import SettingsError
+
 if TYPE_CHECKING:
     import anndata
     import pandas as pd
@@ -19,7 +21,7 @@ def check_kernels(kernels: Sequence[str], optimize: bool) -> None:
         ValueError: If there are several kernels without -b optimize.
     """
     if len(kernels) > 1 and not optimize:
-        raise ValueError(
+        raise SettingsError(
             f"--kde-kernel {' '.join(kernels)}: give one kernel, or several with -b "
             "optimize to choose among them."
         )
@@ -45,7 +47,7 @@ def check(
     from utrcalling.core.peak_calling.settings import DEFAULT_SCORES
 
     if summarization_level == "gene":
-        raise ValueError(
+        raise SettingsError(
             "-b optimize scores sites by where they lie in the genome, which gene-level "
             "sites have not (their sizes are positions along a gene's joined UTRs): use "
             "-s utr."

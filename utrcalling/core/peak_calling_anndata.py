@@ -24,6 +24,7 @@ from tqdm import tqdm
 
 from utrcalling.core import anndata_processing, helpers, module_log, provenance, utr_extension
 from utrcalling.core import genome as genome_
+from utrcalling.core.errors import InputError, SettingsError, missing_columns
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
 from utrcalling.core.peak_calling.bandwidth_rules import utr_bandwidth
 from utrcalling.core.peak_calling.callers import SizeTransform, get_caller
@@ -463,12 +464,16 @@ def check_raw_counts(adata: ad.AnnData) -> None:
     """Require raw, nonnegative, finite whole counts before reconstructing molecules."""
     matrix = provenance.recorded(adata).get("matrix", "raw_sizes")
     if matrix != "raw_sizes":
-        raise ValueError(
-            f"This matrix holds {matrix.replace('_', ' ')}: give the raw sizes of run -r."
+        raise InputError(
+            f"This matrix holds {matrix.replace('_', ' ')}: give the raw sizes that run -r "
+            "writes (its first file)."
         )
     data = adata.X.data if scipy.sparse.issparse(adata.X) else np.asarray(adata.X)
     if not (np.isfinite(data).all() and (data >= 0).all() and np.equal(data, np.floor(data)).all()):
-        raise ValueError("Raw molecule counts must be finite nonnegative integers.")
+        raise InputError(
+            "The matrix holds values that are not molecule counts (negative, fractional "
+            "or missing): give the raw sizes that run -r writes, as it wrote them."
+        )
 
 
 def peak_call_anndata_parallel(
@@ -693,10 +698,7 @@ def remove_peaks_below_count(
             else np.asarray(group_counts)
         )
     else:
-        raise ValueError(
-            f"No column {group_by!r} in the cell annotations (.obs): "
-            f"{', '.join(map(str, adata.obs.columns))}"
-        )
+        raise missing_columns([group_by], adata.obs.columns)
     # Each group's (row's) counts per UTR, and the share of them a site needs.
     utr_totals = pd.DataFrame(site_counts.T).groupby(utr_names, observed=True, sort=False).sum()
     utr_thresholds = np.maximum(utr_totals.to_numpy() * threshold, minimum_counts)
@@ -935,7 +937,7 @@ def peak_table(
             peak_calling.callers.get_caller.
     """
     if bootstrap < 0:
-        raise ValueError(f"bootstrap {bootstrap}: give 0 resamples or more")
+        raise SettingsError(f"--bootstrap {bootstrap}: give 0 resamples or more.")
     check_kernel(kernel)
     bandwidth = parse_bandwidth(bandwidth)
     caller = get_caller(method, bandwidth=bandwidth, kernel=kernel)
@@ -1096,9 +1098,9 @@ def best_setting(scores: pd.DataFrame, score: str | None = None) -> tuple[str, B
     """
     values = scores[scores.columns[0] if score is None else score]
     if values.isna().all():
-        raise ValueError(
-            f"No setting has a {values.name} score: no UTR could be scored. Check that the "
-            "genome or the known sites come from the matrix's genome assembly."
+        raise InputError(
+            f"No setting has a {values.name} score, as no UTR could be scored: check that the "
+            "genome or the known sites are of the matrix's genome assembly."
         )
     kernel, bandwidth = cast(tuple[str, Bandwidth], values.idxmax())
     return str(kernel), parse_bandwidth(bandwidth, allow_zero=True)
@@ -1203,7 +1205,7 @@ def _find_pas(
     elif hamming == 0:
         pas_pattern = regex.compile(r"(AATAAA)")
     else:
-        raise ValueError(f"Hamming distance of {hamming} not supported")
+        raise SettingsError(f"-H/--hamming {hamming}: give 0 mismatches or more.")
 
     pas_seq: list[str] = []
     pas_end: list[int] = []

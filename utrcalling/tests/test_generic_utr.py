@@ -144,7 +144,7 @@ class TestGenericUTR(unittest.TestCase):
             data, settings = self._classified(good + partial + bad)
         self.assertEqual(data.gene_name.tolist(), ["G"])
         self.assertEqual(settings["skipped_gtf_records"], 6)
-        self.assertIn("coding boundary", logs.output[0])
+        self.assertIn("with no clear end of the coding sequence", logs.output[0])
 
     def test_uncertain_ends_do_not_create_output(self):
         for untrusted in [
@@ -154,12 +154,40 @@ class TestGenericUTR(unittest.TestCase):
             line("CDS", 901, 997) + line("stop_codon", 998, 999) + line("stop_codon", 999, 999),
             line("CDS", 901, 997) + line("stop_codon", 998, 999),
         ]:
-            with self.assertRaisesRegex(ValueError, "complete stop_codon"):
+            with self.assertRaisesRegex(ValueError, "complete stop codon"):
                 self._classified(untrusted + line("UTR", 1001, 1100))
-        with self.assertRaisesRegex(ValueError, "Invalid GTF interval"):
+        with self.assertRaisesRegex(
+            ValueError, "has a UTR row of transcript T at 1:400-300: GTF rows need"
+        ):
             self._classified(line("UTR", 400, 300))
         with self.assertRaisesRegex(ValueError, "Generic UTR rows require"):
             core.prepare_utr_reference_regions("ref.gtf", "UTR")
+
+    def test_why_no_row_could_be_classified(self):
+        """The message says why the rows were left out, or that all are of the other end."""
+        with self.assertRaises(ValueError) as refusal:
+            self._classified(line("UTR", 800, 901) + _coding())
+        self.assertEqual(
+            str(refusal.exception),
+            "No generic UTR row of ref.gtf (1 in all) could be told to be a 3' UTR (all are "
+            "on the 5' side of their coding sequences). That needs each transcript's CDS rows "
+            "and complete stop codon, with gene_id, transcript_id and a strand: give a GTF "
+            "that has them, as GENCODE's do, or three_prime_utr rows.",
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            r"could be told to be a 5' UTR \(rows left out: 1 with no strand, gene_id or "
+            r"transcript_id\)",
+        ):
+            self._classified(line("UTR", 1001, 1100, strand="."), "five_prime")
+
+    def test_coordinates_that_are_not_numbers(self):
+        with self.assertRaisesRegex(
+            ValueError, r"ref.gtf has a CDS row of transcript T at 1:9O2-997: GTF rows need"
+        ):
+            self._classified(
+                line("CDS", 902, 997).replace("\t902\t", "\t9O2\t") + line("UTR", 1, 9)
+            )
 
     def test_generic_auto_map_and_recount_with_extensions(self):
         gtf = (

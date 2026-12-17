@@ -25,6 +25,8 @@ import numpy as np
 import pandas as pd
 import scipy.linalg
 
+from utrcalling.core.errors import InputError, SettingsError, listed, missing_columns
+
 if TYPE_CHECKING:
     import numpy.typing as npt
     from formulaic.model_spec import ModelSpec
@@ -32,6 +34,8 @@ if TYPE_CHECKING:
 # Relative size of the pivots of a QR decomposition below which a column
 # counts as a combination of the others (as in R's qr, tol = 1e-7).
 RANK_TOLERANCE = 1e-7
+# The colour codes of formulaic's messages, which a panel would show as text.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # Points along a numeric variable where effect sizes are read.
 GRID_POINTS = 50
 # Numeric variables with this many distinct whole numbers or fewer, outside
@@ -39,11 +43,19 @@ GRID_POINTS = 50
 FEW_NUMBERS = 10
 
 
+def _formula_problem(error: Exception) -> str:
+    """formulaic's message on one line: the problem, then where the formula has it."""
+    lines = [line.strip() for line in _ANSI.sub("", str(error)).splitlines() if line.strip()]
+    problem = lines[0].rstrip(".") if lines else type(error).__name__
+    place = " ".join(lines[1:])
+    return f"{problem} (at {place})" if place else problem
+
+
 def _formula_text(formula: str, which: str) -> str:
     """Check that *formula* is an R-style model formula without a response."""
     response, tilde, terms = formula.partition("~")
     if not tilde or response.strip():
-        raise ValueError(
+        raise SettingsError(
             f"The {which} model {formula!r} must be written as ~ terms, as in "
             "'~ batch + condition', without a response: the site counts are the response."
         )
@@ -85,7 +97,9 @@ def _required_variables(formula: str, which: str) -> set[str]:
     try:
         terms = list(Formula(formula))
     except FormulaicError as error:
-        raise ValueError(f"Could not read the {which} model {formula!r}: {error}") from error
+        raise SettingsError(
+            f"Could not read the {which} model {formula!r}: {_formula_problem(error)}."
+        ) from error
     variables = set()
     for term in terms:
         for factor in term.factors:
@@ -219,14 +233,15 @@ class Design:
             if not self.tested:
                 return None
             if len(self.tested) > 1:
-                raise ValueError(
+                raise SettingsError(
                     f"The full model adds several variables ({', '.join(self.tested)}): "
                     "choose the one to measure effects of, with --effect-of."
                 )
             variable = self.tested[0]
         if variable not in self.data.columns:
-            raise ValueError(
-                f"{variable} is not a variable of the full model ({', '.join(self.data.columns)})"
+            raise SettingsError(
+                f"--effect-of {variable}: it is not a variable of the full model, whose "
+                f"variables are {', '.join(self.data.columns)}."
             )
         values = self.data[variable]
         if variable in self.categorical:
@@ -237,20 +252,20 @@ class Design:
                 by_text = {str(category): category for category in categories}
                 unknown = [str(text) for text in levels if str(text) not in by_text]
                 if unknown:
-                    raise ValueError(
-                        f"{variable} has no level {', '.join(unknown)}: it has "
-                        f"{', '.join(map(str, categories))}"
+                    raise SettingsError(
+                        f"--contrast: {variable} has no level {', '.join(unknown)}; its "
+                        f"levels are {listed(categories, shown=20)}."
                     )
                 level, reference = (by_text[str(text)] for text in levels)
             if level == reference:
-                raise ValueError(
-                    f"Compare two different levels of {variable}, not {level} with itself"
+                raise SettingsError(
+                    f"--contrast {level} {level}: compare two different levels of {variable}."
                 )
             return Contrast(variable, "categorical", (reference, level), reference, level)
         low, high = effect_range
         if not 0 <= low < high <= 100:
-            raise ValueError(
-                f"Effect range {low} {high}: give two percentiles from 0 to 100, low then high"
+            raise SettingsError(
+                f"--effect-range {low} {high}: give two percentiles from 0 to 100, low then high."
             )
         start, end = np.percentile(values.to_numpy(float), [low, high])
         grid = tuple(np.linspace(start, end, GRID_POINTS))
@@ -340,15 +355,12 @@ def build(obs: pd.DataFrame, full: str, reduced: str = "~ 1") -> Design:
     reduced_variables = _required_variables(f"~ {reduced_terms}", "reduced")
     missing = sorted((full_variables | reduced_variables) - set(obs.columns))
     if missing:
-        raise ValueError(
-            f"The models use {', '.join(missing)}, which the cell annotations (.obs) "
-            f"lack: they have {', '.join(map(str, obs.columns))}"
-        )
+        raise missing_columns(missing, obs.columns)
     variables = sorted(full_variables | reduced_variables)
     data = obs[variables]
     kept = data.notna().all(axis=1).to_numpy()
     if not kept.any():
-        raise ValueError(f"No unit has a value for all of {', '.join(variables)}")
+        raise InputError(f"No unit has a value for all of {', '.join(variables)}.")
     if not kept.all():
         module_logger().info(
             f"Left out {(~kept).sum()} of {len(kept)} units with a missing value in "
@@ -359,17 +371,17 @@ def build(obs: pd.DataFrame, full: str, reduced: str = "~ 1") -> Design:
         full_matrix = model_matrix(f"~ {full_terms}", data, na_action="raise")
         reduced_matrix = model_matrix(f"~ {reduced_terms}", data, na_action="raise")
     except FormulaicError as error:
-        raise ValueError(f"Could not evaluate the models: {error}") from error
+        raise SettingsError(f"Could not evaluate the models: {_formula_problem(error)}.") from error
     full_array = np.asarray(full_matrix, float)
     reduced_array = np.asarray(reduced_matrix, float)
     full_rank = matrix_rank(full_array)
     if matrix_rank(np.hstack([full_array, reduced_array])) > full_rank:
-        raise ValueError(
+        raise SettingsError(
             f"The reduced model ({reduced}) is not nested in the full model ({full}): "
             "the full model must contain all its terms."
         )
     if full_rank <= matrix_rank(reduced_array):
-        raise ValueError(
+        raise SettingsError(
             f"The full model ({full}) adds nothing to the reduced one ({reduced}) on these "
             "units: are the tested variables confounded with the others?"
         )

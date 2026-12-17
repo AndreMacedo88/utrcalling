@@ -71,7 +71,7 @@ def map_reads(
         utr_annotation: GTF file with the genome annotation (plain or gzipped).
     """
 
-    from utrcalling.core import core, qc, storage
+    from utrcalling.core import core, qc, storage, utr_mapping
     from utrcalling.core.module_log import module_logger
 
     # Set up logging
@@ -91,6 +91,9 @@ def map_reads(
         strandedness=strandedness,
         **umi_settings(umi_length, dedup_strategy, umi_error_correction),
     )
+
+    # The BAM files, before the GTF file takes its while
+    utr_mapping.check_alignments(alignments)
 
     # Get UTR reference data from the organisms GTF annotation file
     logger.info("Preparing utr reference regions")

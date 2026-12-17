@@ -97,7 +97,7 @@ def run(
 
     from utrcalling.commands import _optimize
     from utrcalling.commands._count_sites import count_sites
-    from utrcalling.core import core, protocol
+    from utrcalling.core import core, protocol, utr_mapping
     from utrcalling.core.module_log import module_logger
     from utrcalling.core.peak_calling.settings import OPTIMIZE
 
@@ -134,6 +134,9 @@ def run(
         kde_kernel=kde_kernel[0],
         call_peaks_method=peak_caller,
     )
+
+    # The BAM files, before the GTF file takes its while
+    utr_mapping.check_alignments(alignments)
 
     # Get UTR reference data from the organisms GTF annotation file
     logger.info("Preparing utr reference regions")

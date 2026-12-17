@@ -112,7 +112,9 @@ class TestReadSequences(unittest.TestCase):
         self.assertListEqual(found.tolist(), [False, True])
 
     def test_a_genome_of_another_assembly_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "same genome assembly"):
+        with self.assertRaisesRegex(
+            ValueError, "has none of the matrix's chromosomes .* the genome of the assembly"
+        ):
             self._read([("NC_000001.11", 5, "+")], 0, 1)
 
     def test_at_least_one_nt(self):
@@ -303,7 +305,7 @@ class TestSiteSequences(unittest.TestCase):
         invalid = [{"upstream": -1}, {"downstream": -5}, {"upstream": 0, "downstream": 0}]
         invalid.append({"upstream": "utr", "downstream": -1})
         for lengths in invalid:
-            with self.subTest(**lengths), self.assertRaisesRegex(ValueError, "1 or more in all"):
+            with self.subTest(**lengths), self.assertRaisesRegex(ValueError, "1 nt or more in all"):
                 genome.site_sequences(adata, self.fasta, **lengths)
         with mock.patch.object(sys, "argv", ["utrcalling", "tools"]):
             provenance.record(adata, matrix="fractions")

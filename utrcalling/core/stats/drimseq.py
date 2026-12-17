@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from utrcalling.core.errors import ToolError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -44,14 +46,14 @@ def check(rscript: str = "Rscript") -> str:
         DRIMSeq's version.
 
     Raises:
-        RuntimeError: If Rscript cannot be found, or DRIMSeq not loaded.
+        ToolError: If Rscript cannot be found, or DRIMSeq not loaded.
     """
     program = shutil.which(rscript)
     if program is None:
-        raise RuntimeError(
-            f"Could not find R's {rscript}. The drimseq engine runs DRIMSeq in R: install "
-            f"both in this environment with `{INSTALL}`, or pass --rscript with the path of "
-            "an Rscript that has DRIMSeq."
+        raise ToolError(
+            f"Could not find R's {rscript}, and the drimseq engine runs DRIMSeq in R: install "
+            f"both in this environment with `{INSTALL}`, or give --rscript the path of an "
+            "Rscript that has DRIMSeq."
         )
     loaded = subprocess.run(
         [program, "-e", 'cat(as.character(packageVersion("DRIMSeq")))'],
@@ -60,9 +62,9 @@ def check(rscript: str = "Rscript") -> str:
         check=False,
     )
     if loaded.returncode != 0:
-        raise RuntimeError(
-            f"R ({program}) could not load DRIMSeq. Install it with `{INSTALL}`, or "
-            "pass --rscript with an Rscript that has it."
+        raise ToolError(
+            f"R ({program}) could not load DRIMSeq: install it with `{INSTALL}`, or give "
+            "--rscript an Rscript that has it."
         )
     return loaded.stdout.strip()
 
@@ -114,7 +116,7 @@ def run(
         DRIMSeq's results, by UTR and site name.
 
     Raises:
-        RuntimeError: If DRIMSeq fails.
+        ToolError: If DRIMSeq fails.
     """
     from utrcalling.core.module_log import module_logger
 
@@ -142,7 +144,7 @@ def run(
             [rscript, str(SCRIPT), str(directory)], capture_output=True, text=True, check=False
         )
         if finished.returncode != 0:
-            raise RuntimeError(f"DRIMSeq failed:\n{finished.stderr[-3000:]}")
+            raise ToolError(f"DRIMSeq failed: R's last messages follow.\n{finished.stderr[-3000:]}")
         genes = pd.read_csv(directory / "genes.tsv", sep="\t")
         features = pd.read_csv(directory / "features.tsv", sep="\t")
         precision = pd.read_csv(directory / "precision.tsv", sep="\t")

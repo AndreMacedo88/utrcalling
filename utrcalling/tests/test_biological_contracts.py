@@ -1,6 +1,7 @@
 """Independent genomic coordinates, library identities and molecule-level controls."""
 
 import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -100,6 +101,18 @@ def cli(args: str) -> ad.AnnData:
     return ad.read_h5ad("result.h5ad")
 
 
+@contextlib.contextmanager
+def refused(test: unittest.TestCase, pattern: str):
+    """The command stops with a clean error, exit status 2, whose message matches *pattern*."""
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr), test.assertRaises(SystemExit) as stopped:
+        yield
+    test.assertEqual(stopped.exception.code, 2)
+    message = " ".join(stderr.getvalue().replace("│", " ").split())
+    test.assertRegex(message, pattern)
+    test.assertNotIn("Traceback", message)
+
+
 def run(
     gtf: str,
     mode: str = "truseq",
@@ -158,8 +171,10 @@ class MappingContracts(unittest.TestCase):
         )
         self.assertEqual(replay.obs.sample_id.to_list(), ["S1"])
         self.assertEqual(replay.X.sum(), 1)
-        with self.assertRaisesRegex(ValueError, "No sample_id matches"):
+        with refused(self, "No sample_id of the annotations file is in the path of S1.bam"):
             run(region(), "smartseq", csv=sheet.replace("S1", "unknown"))
+        with refused(self, "The annotations file lists the sample_id S1 more than once: list"):
+            run(region(), "smartseq", csv=sheet + "S1,AAACCG\n")
 
     def test_recount_stops_a_swap_of_sample_ids(self) -> None:
         """An existing matrix must keep the original BAM-to-sample relationship."""
@@ -180,7 +195,7 @@ class MappingContracts(unittest.TestCase):
         """Two unrelated single-well runs cannot both be assigned to one listed batch."""
         for sample in ["S1", "S2"]:
             bam([aln("a", 1040, 0, cb=CB + "-1")], sample)
-        with self.assertRaisesRegex(ValueError, "one BAM per distinct batch"):
+        with refused(self, "has 1 batch for 2 BAM files: .* give a BAM file per batch"):
             run(region(), "standard_10x", inputs="S1.bam S2.bam", csv=f"barcode,batch\n{CB},1\n")
 
     def test_recount_allows_reordered_rows_and_changed_covariates(self):
@@ -250,7 +265,7 @@ class MappingContracts(unittest.TestCase):
     def test_untyped_utr_requires_end_classification(self) -> None:
         """Spelling out the generic feature must not bypass end validation."""
         bam([aln("a", 1040)])
-        with self.assertRaisesRegex(ValueError, "Generic UTR rows"):
+        with refused(self, "No generic UTR row of genes.gtf .* could be told to be a 3' UTR"):
             run(region(f="UTR"), "truseq", "-f UTR")
 
     def test_terminal_deletion_is_not_a_read_base(self) -> None:
@@ -273,7 +288,7 @@ class MappingContracts(unittest.TestCase):
 
     def test_generic_utr_also_rejected_for_five_prime(self):
         bam(pair("a", 1040, 1090))
-        with self.assertRaisesRegex(ValueError, "Generic UTR rows"):
+        with refused(self, "No generic UTR row of genes.gtf .* could be told to be a 5' UTR"):
             run(region(f="utr"), "bulk_5prime", "-f utr")
 
     def test_exact_distal_boundary_on_both_strands(self):
@@ -499,14 +514,19 @@ class MappingContracts(unittest.TestCase):
         both = run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=csv)
         self.assertEqual(both.obs_names.tolist(), [CB + "-1", CB + "-12"])
         np.testing.assert_array_equal(both.X.toarray(), np.eye(2))
-        with self.assertRaisesRegex(ValueError, "distinct sample_id"):
+        with refused(self, "S2.bam matches 0 samples of the annotations file"):
             run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=csv.replace("S2", "S3"))
+        other_cell = csv.replace(f"{CB}-1,12,S2", "AAACCCAAGAAACACA-1,1,S2")
+        with refused(self, "The BAM files S2.bam, S1.bam share the batch 1 in the annotations"):
+            run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=other_cell)
+        with refused(self, "The annotations file has 3 samples .* for 2 BAM files: give a BAM"):
+            run(region(), "standard_10x", inputs="S2.bam S1.bam", csv=csv + f"{CB}-1,13,S3\n")
         with self.assertRaises(SystemExit):
             run(region(), "standard_10x", csv=csv.replace(",12,", ",1,"))
         bam([aln("a", 1040, 0, cb=CB + "-1"), aln("b", 1050, 0, cb=CB + "-12")])
         aggregated = run(region(), "standard_10x", csv=csv.replace("-1,12", "-12,12"))
         np.testing.assert_array_equal(aggregated.X.toarray(), np.eye(2))
-        with self.assertRaisesRegex(ValueError, "multiple GEM wells"):
+        with refused(self, "has the GEM well suffix of a BAM file that aggregates several"):
             run(region(), "standard_10x", inputs="S1.bam S2.bam", csv=csv)
         single = run(region(), "standard_10x", inputs="S2.bam", csv=f"barcode,batch\n{CB}-1,12\n")
         self.assertEqual(single.obs_names.tolist(), [CB + "-12"])
@@ -526,17 +546,26 @@ class MappingContracts(unittest.TestCase):
 
     def test_bad_inputs_do_not_look_like_empty_experiments(self):
         bam([aln("one", 1040)], chrom="chr1")
-        with self.assertRaisesRegex(ValueError, "shares no contigs"):
+        with refused(self, "S1.bam shares no chromosome with the UTRs of the GTF: it has chr1"):
             run(region())
         bam([aln("one", 1040)])
         Path("S1.bam.bai").rename("unused.bai")
-        with self.assertRaisesRegex(ValueError, "needs an index"):
+        with refused(self, "S1.bam has no index"):
             run(region())
-        with self.assertRaisesRegex(ValueError, "Generic UTR"):
+        Path("unused.bai").rename("S1.bam.bai")  # the BAM files are checked before the GTF
+        with refused(self, "No generic UTR row of genes.gtf"):
             run(region(f="UTR"), options="--include-noncoding")
-        with self.assertRaisesRegex(ValueError, "exon rows"):
+        with refused(
+            self, "--extend-utrs needs the exon rows of the GTF file, .* or leave it out."
+        ):
             run(line(G3, 1001, 1100), options=EXT)
-        with self.assertRaises(SystemExit):
+        with refused(self, "--extend-utrs and --include-noncoding need the exon rows"):
+            run(line(G3, 1001, 1100), options=EXT + " --include-noncoding")
+        with refused(
+            self,
+            "-f three_prime_utr gives 3' UTRs, and ProtocolBulkFivePrime reads mark 5' ends: "
+            "leave out -f/--feature, or use -f five_prime_utr.",
+        ):
             run(region(), "bulk_5prime", "-f three_prime_utr")
         with self.assertRaises(SystemExit):
             run(region(), inputs="S1_control.bam", csv="sample_id\nS1\ncontrol\n")
@@ -637,10 +666,10 @@ class MappingContracts(unittest.TestCase):
             pas_distance("sites.h5ad", "out.tsv", "genome.fa", cores=1)
         provenance.record(a, utr_end="five_prime")
         a.write_h5ad("sites.h5ad")
-        with self.assertRaisesRegex(ValueError, "3' UTR"):
+        with self.assertRaisesRegex(ValueError, "this matrix holds 5' sites"):
             pas_distance("sites.h5ad", "out.tsv", "genome.fa", cores=1)
         a.X = sparse.csr_matrix([[0.8, 0.2], [0.8, 0.2]])
-        with self.assertRaisesRegex(ValueError, "integers"):
+        with self.assertRaisesRegex(ValueError, "values that are not molecule counts"):
             pc.check_raw_counts(a)
         provenance.record(a, matrix="fractions")
         with self.assertRaisesRegex(ValueError, "fractions"):
@@ -668,7 +697,7 @@ class MappingContracts(unittest.TestCase):
             cli(base + str(files[0]) + " old.parquet")
         legacy = cli(base + "old.parquet")
         self.assertNotIn("umi_error_algorithm", legacy.uns["utrcalling"])
-        with self.assertRaisesRegex(ValueError, "umi_error_algorithm"):
+        with self.assertRaisesRegex(ValueError, "differ in umi error algorithm"):
             ap.concatenate_adata([legacy, restored])
 
     def test_concatenation_validates_anchors(self):
@@ -677,7 +706,7 @@ class MappingContracts(unittest.TestCase):
         bam([aln("one", 1040)])
         first = run(region())
         second = run(region(1021, 1120))
-        with self.assertRaisesRegex(ValueError, "unique"):
+        with self.assertRaisesRegex(ValueError, r"share cell or sample names \(S1\)"):
             ap.concatenate_adata([first, second])
         second.obs_names = ["S2"]
         with self.assertRaisesRegex(ValueError, "coordinates"):
@@ -696,11 +725,11 @@ class MappingContracts(unittest.TestCase):
         self.assertEqual(data.obs.treatment.tolist(), ["control"])
         self.assertEqual(data.var.gene_name.tolist(), ["G"])
         self.assertEqual(data.uns["utrcalling"]["site_evidence"], "fragment_end")
-        with self.assertRaisesRegex(ValueError, "transcript_id"):
+        with refused(self, "rows of genes.gtf have no transcript_id attribute"):
             run(text.replace('transcript_id "T";', ""))
         run(region() + region(900, 990, gene="H", tx="X").replace("1\tref", "2\tref"))
         bam([aln("R2", 1040, flag=147, mate=1030, tlen=-40, cb=CB + "-1")])
-        with self.assertRaisesRegex(ValueError, "aligned R1"):
+        with refused(self, "S1.bam has no aligned read 1"):
             run(region(f=G5), "5prime10x", "-v 1", csv=f"barcode\n{CB}-1\n")
 
     def test_extents_across_compatible_matrices(self):

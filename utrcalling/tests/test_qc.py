@@ -269,7 +269,7 @@ class TestBatchConsistency(unittest.TestCase):
         self.assertListEqual(list(pairs.index), [("b1", "b2"), ("b1", "b3"), ("b2", "b3")])
 
     def test_an_unknown_column_is_refused(self):
-        with self.assertRaisesRegex(KeyError, "No column 'sample'.*choose one of batch"):
+        with self.assertRaisesRegex(ValueError, "have no column sample: they have batch"):
             qc.batch_consistency(self.adata, "sample")
 
 
@@ -310,6 +310,21 @@ class TestReadKnownSites(unittest.TestCase):
         path = self.tmp / "sites.bed"
         path.write_text("1\t10\t20\n")
         self.assertListEqual(qc.read_known_sites(path).strand.tolist(), ["."])
+
+    def test_files_without_sites_or_not_bed(self):
+        path = self.tmp / "sites.bed"
+        path.write_text("track name=sites\n# only comments\n")
+        with self.assertRaisesRegex(ValueError, f"^{path} has no sites: a BED file has a line"):
+            qc.read_known_sites(path)
+        for text in ("1\t10\n", "1\t10\ttwenty\n1\t30\t31\n"):
+            with self.subTest(text=text):
+                path.write_text(text)
+                with self.assertRaisesRegex(
+                    ValueError, f"^{path} is not a BED file: its lines need tab-separated"
+                ):
+                    qc.read_known_sites(path)
+        with self.assertRaisesRegex(FileNotFoundError, "There is no BED file at nope.bed."):
+            qc.read_known_sites("nope.bed")
 
 
 class TestDistanceToNearest(unittest.TestCase):
@@ -378,7 +393,7 @@ class TestKnownSiteDistances(unittest.TestCase):
 
     def test_known_sites_of_another_assembly_are_refused(self):
         known = self.known.assign(chrom="NC_000001.11")
-        with self.assertRaisesRegex(ValueError, "same genome assembly"):
+        with self.assertRaisesRegex(ValueError, "none of the matrix's chromosomes .* assembly"):
             qc.known_site_distances(self.adata, known)
 
 
@@ -492,7 +507,7 @@ class TestInternalPriming(unittest.TestCase):
 
     def test_a_genome_without_the_matrix_chromosomes_is_refused(self):
         _write_genome(self.tmp / "other.fa", {"NC_000001.11": "ACGT" * 10})
-        with self.assertRaisesRegex(ValueError, "same genome assembly"):
+        with self.assertRaisesRegex(ValueError, "none of the matrix's chromosomes .* assembly"):
             qc.priming_artefacts(self.adata, self.tmp / "other.fa")
 
     def test_gene_level_matrices_are_refused(self):

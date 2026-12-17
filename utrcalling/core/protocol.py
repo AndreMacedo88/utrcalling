@@ -28,6 +28,7 @@ from bidict import bidict
 
 # internal packages
 from utrcalling.core import helpers, module_log, umi_correction
+from utrcalling.core.errors import InputError, SettingsError, listed
 from utrcalling.core.peak_calling import callers, settings
 from utrcalling.core.registry import Registry
 
@@ -51,8 +52,9 @@ class MergeMethod(Enum):
         try:
             return cls(value.lower())
         except ValueError:
-            raise ValueError(
-                f"Invalid merge method {value!r}. Must be one of: {', '.join(m.value for m in cls)}"
+            raise SettingsError(
+                f"Unknown batch merge method {value!r}: expected one of "
+                f"{', '.join(m.value for m in cls)}."
             ) from None
 
 
@@ -68,9 +70,9 @@ class PeakCallingMethod(Enum):
         try:
             return cls(value.lower())
         except ValueError:
-            raise ValueError(
-                f"Invalid peak calling method {value!r}. "
-                f"Must be one of: {', '.join(m.value for m in cls)}"
+            raise SettingsError(
+                f"Unknown peak calling method {value!r}: expected one of "
+                f"{', '.join(m.value for m in cls)}."
             ) from None
 
 
@@ -104,8 +106,8 @@ def _check_umi_length(value: int | None) -> int | None:
         ValueError: For other values.
     """
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
-        raise ValueError(
-            f"UMI length {value!r}: give a whole number of nt, 1 or more (or None for any length)"
+        raise SettingsError(
+            f"UMI length {value!r}: give a whole number of nt, 1 or more (or None for any length)."
         )
     return value
 
@@ -120,8 +122,8 @@ def _validate_strandedness(value: str | None) -> str | None:
         return None
     normalized = str(value).lower()
     if normalized not in _VALID_STRANDEDNESS:
-        raise ValueError(
-            f"Invalid strandedness {value!r}. Must be one of: {', '.join(_VALID_STRANDEDNESS)}"
+        raise SettingsError(
+            f"Unknown strandedness {value!r}: expected one of {', '.join(_VALID_STRANDEDNESS)}."
         )
     return normalized
 
@@ -137,7 +139,7 @@ def _strtobool(val: str | bool) -> bool:
     elif val in ("n", "no", "f", "false", "off", "0"):
         return False
     else:
-        raise ValueError(f"invalid truth value {val!r}")
+        raise SettingsError(f"-L/--label-batches {val!r}: expected true or false.")
 
 
 class Meta(type):
@@ -244,19 +246,19 @@ class Protocol(ABC, metaclass=CombinedMeta):
         self.strandedness = _validate_strandedness(strandedness)
         self.umi_length = _check_umi_length(umi_length)
         if self.umi_length is not None and not self.takes_umi_length:
-            raise ValueError(
-                f"{type(self).__name__} reads UMIs of a fixed length, so it takes no UMI "
-                "length: only protocols that read the UMI from the read name or after a "
-                "tag do."
+            raise SettingsError(
+                f"{type(self).__name__} reads UMIs of a fixed length, so it takes no "
+                "--umi-length: only protocols that read the UMI from the read name or after "
+                "a tag do."
             )
         if dedup_strategy is not None:
             if dedup_strategy not in UMI_DEDUP_STRATEGIES:
-                raise ValueError(
+                raise SettingsError(
                     f"Unknown duplicate removal {dedup_strategy!r}: expected one of "
-                    f"{', '.join(UMI_DEDUP_STRATEGIES)}"
+                    f"{', '.join(UMI_DEDUP_STRATEGIES)}."
                 )
             if not self.has_umi:
-                raise ValueError(
+                raise SettingsError(
                     f"{type(self).__name__} reads no UMIs, so it cannot remove duplicates "
                     f"by them ({dedup_strategy})."
                 )
@@ -269,7 +271,9 @@ class Protocol(ABC, metaclass=CombinedMeta):
                 "Protocol requires annotations: the path to a CSV annotation file "
                 "or a pandas DataFrame."
             )
-        self.annotations = helpers.check_if_path_and_open(to_check=annotations, method="csv")
+        self.annotations = helpers.check_if_path_and_open(
+            annotations, "csv", "annotations file (.csv)"
+        )
         self.annotations = self.annotations.dropna(axis=0, how="all")
 
         # Validate and store merge method
@@ -345,12 +349,12 @@ class Protocol(ABC, metaclass=CombinedMeta):
                 the message names each one missing.
         """
         if not isinstance(value, bool):
-            raise ValueError(f"UMI error correction {value!r}: give True or False")
+            raise SettingsError(f"UMI error correction {value!r}: give True or False.")
         if not value:
             return False
         name = type(self).__name__
         if not self.has_umi:
-            raise ValueError(f"UMI error correction needs UMIs, and {name} reads none.")
+            raise SettingsError(f"UMI error correction needs UMIs, and {name} reads none.")
         missing = []
         if self.dedup_strategy != "position":
             missing.append(
@@ -372,7 +376,7 @@ class Protocol(ABC, metaclass=CombinedMeta):
                 f"UMIs of at most {umi_correction.MAX_UMI_LENGTH} nt (they have {self.umi_length})"
             )
         if missing:
-            raise ValueError(f"UMI error correction needs {' and '.join(missing)}.")
+            raise SettingsError(f"UMI error correction needs {' and '.join(missing)}.")
         return True
 
     # set-up methods
@@ -396,27 +400,35 @@ class Protocol(ABC, metaclass=CombinedMeta):
             sample_bam = [bam for bam in alignments if helpers.sample_in_path(sample, bam)]
             sample_bam_len = len(sample_bam)
             if sample_bam_len > 1:
-                msg = (
-                    "The `sample_id` column in the annotation file should contain "
-                    "IDs that are uniquely identifiable to the provided alignment "
-                    "bam files' path/names."
+                raise InputError(
+                    f"The sample_id {sample} of the annotations file is in the paths of "
+                    f"several BAM files ({listed(sample_bam)}): give each sample an ID that "
+                    "only its own BAM file's name or folder holds."
                 )
-                self.logger.error(msg)
-                raise ValueError(msg)
             elif sample_bam_len == 0:
                 if not_found_trigger:
-                    msg = (
-                        "Some samples IDs not found in the provided alignment bam files."
-                        "The `sample_id` column in the annotation file should contain "
-                        "IDs that match the provided alignment bam files' path/names."
+                    self.logger.warning(
+                        "The path of no BAM file holds the sample_id %s (nor some others) of "
+                        "the annotations file: these samples are left out. A sample's BAM "
+                        "file needs its sample_id in its name or folder.",
+                        sample,
                     )
-                    self.logger.warning(msg)
                     not_found_trigger = False
             else:
                 # str(): annotation files with bare-integer sample IDs come back
                 # from pandas as int64, and observation IDs must be strings.
                 if sample_bam[0] in sample_names_dict:
-                    raise ValueError(f"Multiple sample IDs match {sample_bam[0]}")
+                    first = sample_names_dict[sample_bam[0]]
+                    if first == str(sample):
+                        raise InputError(
+                            f"The annotations file lists the sample_id {sample} more than "
+                            "once: list each sample once."
+                        )
+                    raise InputError(
+                        f"{sample_bam[0]} holds several sample_ids of the annotations file "
+                        f"({first} and {sample}): give each sample an ID that only its own "
+                        "BAM file's name or folder holds."
+                    )
                 sample_names_dict[sample_bam[0]] = str(sample)
                 # No batch column -> no batch index for this sample.
                 sample_idx_dict[sample_bam[0]] = (
@@ -430,16 +442,15 @@ class Protocol(ABC, metaclass=CombinedMeta):
         columns = self.annotations.columns
         matches = columns[columns.str.contains("sample_id", case=False, regex=False)]
         if len(matches) == 0:
-            msg = (
-                "Please supply a column for `sample_id` in the annotation file. "
-                "This column should contain the names of each sample, corresponding "
-                "to the name in the bam file."
+            raise InputError(
+                f"The annotations file has no sample_id column, which {type(self).__name__} "
+                "needs: add one, with each sample's ID as its BAM file's name or folder "
+                f"holds it. Its columns are {listed(columns, shown=20)}."
             )
-            self.logger.error(msg)
-            raise ValueError(msg)
         if len(matches) > 1:
-            raise ValueError(
-                "Too many columns in the annotation file with 'sample_id' in their name."
+            raise InputError(
+                f"The annotations file has several sample_id columns ({listed(matches)}): "
+                "keep one, or rename the others."
             )
         return str(matches[0])
 
@@ -450,16 +461,18 @@ class Protocol(ABC, metaclass=CombinedMeta):
             .values
         )
         if len(batch_column_name) == 0:
-            msg = (
-                "If you are working with multiple samples/batches, please supply "
-                "a column for `batch` in the annotation file. "
-                "This column should contain the batch ID for each sample."
+            self.logger.warning(
+                "The annotations file has no batch column, so cells and samples are not "
+                "labelled with their batch: a barcode or sample ID in two libraries counts "
+                "as one. Add a batch column if libraries share barcodes or sample IDs."
             )
-            self.logger.warning(msg)
             return None
 
         if len(batch_column_name) > 1:
-            raise ValueError("Too many columns in the annotation file with 'batch' in their name.")
+            raise InputError(
+                "The annotations file has several batch columns "
+                f"({listed(name for (name,) in batch_column_name)}): keep one, or rename the others."
+            )
         else:
             batch_column_name = batch_column_name[0][0]
         return batch_column_name
@@ -472,18 +485,18 @@ class Protocol(ABC, metaclass=CombinedMeta):
             .values
         )
         if len(barcode_column_name) == 0:
-            msg = (
-                "If you are working with barcodes, please supply "
-                "a column for `barcode` in the annotation file. "
-                "This column should contain the barcode for each sample/cell, "
-                "as appropriate."
+            self.logger.warning(
+                "The annotations file has no barcode column: if the reads carry cell "
+                "barcodes, every barcode is counted, not only your cells'. Add a barcode "
+                "column with your cells' barcodes; bulk protocols need none."
             )
-            self.logger.warning(msg)
             return None
 
         if len(barcode_column_name) > 1:
-            raise ValueError(
-                "Too many columns in the annotation file with 'barcode' in their name."
+            raise InputError(
+                "The annotations file has several barcode columns "
+                f"({listed(name for (name,) in barcode_column_name)}): keep one, or rename the "
+                "others."
             )
         else:
             barcode_column_name = barcode_column_name[0][0]
@@ -519,13 +532,17 @@ class Protocol(ABC, metaclass=CombinedMeta):
             suffixes = [f"-{val}" for val in self.batches_range]
             keys = barcodes.where(labelled, barcodes.astype(str) + suffixes)
             if keys.duplicated().any():
-                raise ValueError("Cell IDs must be unique after labelling batches.")
+                raise InputError(
+                    "The annotations file lists cells twice in the same batch "
+                    f"({listed(keys[keys.duplicated()].unique())}): list each cell once."
+                )
             annotations.loc[:, self.barcode_column_name] = keys
             return annotations
         elif self.label_batches:
-            msg = "Please use a column in your annotation file with the batch information"
-            self.logger.error(msg)
-            raise KeyError(msg)
+            raise SettingsError(
+                "-L true labels each barcode with its batch, and the annotations file has no "
+                "batch column: add one, or give -L false."
+            )
         else:
             return annotations
 
@@ -550,8 +567,11 @@ class Protocol(ABC, metaclass=CombinedMeta):
             # named -1 by Cell Ranger. The sample sheet supplies its batch.
             if self._reads_have_batch_suffix:
                 if "-" in barcode and not barcode.endswith("-1"):
-                    raise ValueError(
-                        "For multiple GEM wells, supply a single BAM with its original CB suffixes."
+                    raise InputError(
+                        f"The cell barcode {barcode} has the GEM well suffix of a BAM file "
+                        "that aggregates several wells, which -L true would replace with the "
+                        "batch: give such a BAM file alone, with -L false, so that its own "
+                        "suffixes tell the wells apart."
                     )
                 barcode = barcode.removesuffix("-1")
             return f"{barcode}-{batch_idx}"
@@ -1133,9 +1153,9 @@ class ProtocolCapseqSmartseq3(ProtocolCapseq):
         """
         super().__init__(*args, **kwargs)
         if self.umi_length is None:
-            raise ValueError(
+            raise SettingsError(
                 "smart-seq_cap finds the UMI after its tag in the read sequence, so it "
-                "needs the UMI's length."
+                "needs the UMI's length: give --umi-length N."
             )
         self._umi_pattern = re.compile(f"{self.umi_tag}([ACGTN]{{{self.umi_length}}})")
 
@@ -1304,6 +1324,10 @@ class ProtocolStandardTenx2(ProtocolStandardTenx3):
     """
 
 
+class UnknownProtocolError(SettingsError, NotImplementedError):
+    """A protocol platform, or a version of one, that utrcalling has not."""
+
+
 def create(platform: str, version: int, **kwargs: Any) -> Protocol:
     """Create a Protocol instance for the given sequencing platform and version.
 
@@ -1316,7 +1340,7 @@ def create(platform: str, version: int, **kwargs: Any) -> Protocol:
         A Protocol subclass instance configured for the specified platform.
 
     Raises:
-        NotImplementedError: If the platform/version combination is not supported.
+        UnknownProtocolError: If the platform/version combination is not supported.
     """
     return protocol_class(platform, version)(**kwargs)
 
@@ -1325,17 +1349,29 @@ def protocol_class(platform: str, version: int) -> type[Protocol]:
     """The Protocol subclass for a sequencing platform and version (see :func:`create`).
 
     Raises:
-        NotImplementedError: If the platform/version combination is not supported.
+        UnknownProtocolError: If the platform/version combination is not supported.
     """
-    error_message = f"Protocol for {platform} version {version} not implemented."
     if platform not in PROTOCOLS:
-        raise NotImplementedError(error_message)
+        raise UnknownProtocolError(
+            f"Unknown protocol platform {platform!r}: expected one of "
+            f"{', '.join(platform_names())}."
+        )
     protocols = PROTOCOLS.get(platform)
     if isinstance(protocols, type):  # any version
         return protocols
     if version not in protocols:
-        raise NotImplementedError(error_message)
+        versions = " or ".join(map(str, sorted(protocols)))
+        raise UnknownProtocolError(
+            f"{platform} has no protocol version {version}: give -v/--protocol-version {versions}."
+        )
     return protocols[version]
+
+
+def platform_names() -> list[str]:
+    """The names of the protocol platforms, without their other spellings."""
+    spellings = {name for names in _PLATFORMS.values() for name in names}
+    plugins = [name for name in PROTOCOLS.names() if name not in spellings]
+    return [names[0] for names in _PLATFORMS.values()] + plugins
 
 
 # The protocols of each platform (--protocol-platform): a Protocol subclass for
@@ -1351,10 +1387,10 @@ STANDARD_TENX = {2: ProtocolStandardTenx2, 3: ProtocolStandardTenx3}
 STANDARD_SMARTSEQ = {3: ProtocolStandardSmartseq3}
 _PLATFORMS = {
     "TENX": ("10x", "10_x", "tenx", "ten_x"),
-    "SMARTSEQ": ("smart-seq", "smartseq"),
+    "SMARTSEQ": ("smartseq", "smart-seq"),
     "SMARTSEQ_CAP": ("smart-seq_cap", "smartseq_cap"),
     "SMARTSEQ_CAP_READNAME": ("smart-seq_cap-readname", "smartseq_cap-readname"),
-    "FIVE_PRIME_TENX": ("5'10x", "5'10_x", "5'tenx", "5prime10x"),
+    "FIVE_PRIME_TENX": ("5prime10x", "5'10x", "5'10_x", "5'tenx"),
     "STANDARD_TENX": ("standard_10x", "standard_10_x", "standard_tenx"),
     "STANDARD_SMARTSEQ": ("standard_smartseq", "standard_smart-seq"),
     "ProtocolTruseq": ("truseq", "truseq_stranded", "standard_truseq", "standard_bulk"),

@@ -37,6 +37,7 @@ from utrcalling.core import (
     utr_mapping,
     utr_reference,
 )
+from utrcalling.core.errors import InputError, counted, listed
 from utrcalling.core.helpers import JOBLIB_DEFAULT_BACKEND
 from utrcalling.core.protocol import (
     Protocol,
@@ -88,6 +89,9 @@ def prepare_utr_reference_regions(
         utr_reference.MissingFeatureError: If the GTF has no rows of *feature*
             (nor generic UTR rows, when they are classified). The message
             names the --feature that fits the GTF, if one does.
+        InputError: If the GTF file is missing or is not a GTF file, its
+            UTR rows lack gene_id or transcript_id, or it has no exon rows
+            for *extension* or *noncoding*.
     """
     from utrcalling.core import generic_utr
 
@@ -105,14 +109,32 @@ def prepare_utr_reference_regions(
         )
     missing = {"gene_id", "transcript_id"}.difference(utr.columns)
     if missing:
-        raise ValueError(f"GTF features need {', '.join(sorted(missing))}")
+        if utr_reference.looks_like_gff3(gtf):
+            raise InputError(f"{gtf} {utr_reference.GFF3_ADVICE}.")
+        raise InputError(
+            f"The {feature} rows of {gtf} have no {' or '.join(sorted(missing))} attribute, "
+            "which utrcalling needs to tell genes and transcripts apart: give a GTF file "
+            "that has them, as Ensembl's and GENCODE's do."
+        )
     if "gene_name" not in utr:
         utr["gene_name"] = utr["gene_id"]
     exons = None
     if extension is not None or noncoding is not None:
         exons = utr_reference.read_exons(gtf, transcripts=noncoding is not None)
         if exons.empty:
-            raise ValueError("UTR extension and noncoding features require exon rows in the GTF")
+            given = [
+                option
+                for option, used in (
+                    ("--extend-utrs", extension is not None),
+                    ("--include-noncoding", noncoding is not None),
+                )
+                if used
+            ]
+            needs, these = ("need", "these options") if len(given) > 1 else ("needs", "it")
+            raise InputError(
+                f"{' and '.join(given)} {needs} the exon rows of the GTF file, and {gtf} has "
+                f"none: give a GTF file with exons, or leave {these} out."
+            )
     if noncoding is not None:
         ends = utr_reference.noncoding_ends(exons, utr, noncoding)
         utr = pd.concat([utr, ends], ignore_index=True)
@@ -236,19 +258,41 @@ def _map_multiple_bams(
             path: [batch for sample, batch in pairs if helpers.sample_in_path(sample, path)]
             for path in alignments
         }
-        if (
-            any(len(matches) != 1 for matches in labels.values())
-            or len({matches[0] for matches in labels.values()}) != len(alignments)
-            or len(pairs) != len(alignments)
-        ):
-            raise ValueError("Each 10x BAM needs one distinct sample_id and batch.")
+        unmatched = next((path for path, found in labels.items() if len(found) != 1), None)
+        if unmatched is not None:
+            raise InputError(
+                f"{unmatched} matches {counted(len(labels[unmatched]), 'sample')} of the "
+                "annotations file, and -L needs one, to label its cells with the sample's "
+                "batch: name each 10x BAM file (or its folder) after one sample_id, whose "
+                "cells share one batch."
+            )
+        batches = [labels[path][0] for path in alignments]
+        shared = [
+            path
+            for path, batch in zip(alignments, batches, strict=True)
+            if batches.count(batch) > 1
+        ]
+        if shared:
+            raise InputError(
+                f"The BAM files {listed(shared)} share the batch {labels[shared[0]][0]} in the "
+                "annotations file: to label the cells with -L, give each sample a batch of "
+                "its own."
+            )
+        if len(pairs) != len(alignments):
+            raise InputError(
+                f"The annotations file has {counted(len(pairs), 'sample')} (sample_id and "
+                f"batch) for {counted(len(alignments), 'BAM file')}: give a BAM file for each "
+                "sample, or leave the others out of the file."
+            )
         batch_indices = [labels[path][0] for path in alignments]
     elif protocol.label_batches and protocol.batches_range is not None:
         batch_indices = [str(val) for val in dict.fromkeys(protocol.batches_range)]
         if len(batch_indices) != len(alignments):
-            raise ValueError(
-                "Supply one BAM per distinct batch in sheet order, or specify sample_id "
-                "and batch for each library."
+            raise InputError(
+                f"The annotations file has {counted(len(batch_indices), 'batch', 'batches')} "
+                f"for {counted(len(alignments), 'BAM file')}: to label the cells with -L, give a BAM file "
+                "per batch, in the order the batches first appear in the file, or add a "
+                "sample_id column that names each BAM file's sample."
             )
     else:
         batch_indices = [str(i + 1) for i in range(len(alignments))]
@@ -328,7 +372,13 @@ def map_aligned_reads(
 
     Returns:
         A single flat DataFrame (one BAM) or list of flat DataFrames (multiple BAMs).
+
+    Raises:
+        InputError: If a BAM file is missing, not a BAM file, without an index,
+            or without any chromosome of the UTRs (before any is mapped).
     """
+    paths = list(alignments) if isinstance(alignments, (list, tuple)) else [alignments]
+    utr_mapping.check_alignments(paths, set(utr_regions["chrom"].astype(str)))
     intervals = utr_mapping.generate_utr_intervals(utr_regions)
 
     if isinstance(alignments, (list, tuple)) and len(alignments) > 1:

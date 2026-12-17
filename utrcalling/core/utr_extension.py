@@ -42,6 +42,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from utrcalling.core.errors import InputError, listed
 from utrcalling.core.module_log import module_logger
 
 UTR_ENDS = ("three_prime", "five_prime")
@@ -430,9 +431,9 @@ def stop_at_ends(
     missing = np.isnan(annotated_or_nan)
     if missing.any() and missing[codes].any():
         absent = names.categories[missing].intersection(names.categories[np.unique(codes)])
-        raise ValueError(
-            f"The read mappings hold UTRs that the reference lacks ({', '.join(absent[:5])}...): "
-            "give count the UTR reference that map-reads stored with them."
+        raise InputError(
+            f"The read mappings hold UTRs that the UTR reference lacks ({listed(absent)}): "
+            "give count the utr_reference_regions.parquet that map-reads stored with them."
         )
     annotated_per_name = np.nan_to_num(annotated_or_nan).astype(np.int64)
     past = read_mappings["utr_size"].to_numpy(np.int64) - annotated_per_name[codes]

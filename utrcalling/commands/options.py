@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
 from cyclopts import Group, Parameter, Token
 
+from utrcalling.core.errors import SettingsError, UtrcallingError
 from utrcalling.core.peak_calling.settings import (
     CANDIDATE_BANDWIDTHS,
     OPTIMIZE,
@@ -199,16 +200,15 @@ def noncoding_ends(
     return utr_reference.Noncoding(utr_end=protocol_.utr_end, biotypes=tuple(noncoding_biotypes))
 
 
-class SettingsError(ValueError):
-    """A command line whose settings a step refuses: `main` reports it without a traceback."""
-
-
 def selected_feature(feature: str | None, protocol: Protocol) -> str:
     """Select the GTF feature for the measured end, rejecting reversed ends."""
     expected = f"{protocol.utr_end}_utr"
     if feature in ("five_prime_utr", "three_prime_utr") and feature != expected:
+        ends = {"three_prime": "3'", "five_prime": "5'"}
         raise SettingsError(
-            f"This protocol measures {expected}, incompatible with --feature {feature}"
+            f"-f {feature} gives {ends[feature.removesuffix('_utr')]} UTRs, and "
+            f"{type(protocol).__name__} reads mark {ends[protocol.utr_end]} ends: leave out "
+            f"-f/--feature, or use -f {expected}."
         )
     return feature or expected
 
@@ -227,41 +227,48 @@ def reference_regions(
     generic UTR rows if the GTF has none; with -f UTR, the generic rows.
 
     Raises:
-        SettingsError: If --feature is for the other end, or the GTF has no
-            rows of it; the message names the --feature that fits the GTF.
+        SettingsError: If --feature is for the other end.
+        utr_reference.MissingFeatureError: If the GTF has no rows of it; the
+            message names the --feature that fits the GTF.
     """
-    from utrcalling.core import core, utr_reference
+    from utrcalling.core import core
 
     generic = feature is None or feature.casefold() == "utr"
-    try:
-        return core.prepare_utr_reference_regions(
-            gtf,
-            selected_feature(feature, protocol_),
-            store=store,
-            extension=extension,
-            noncoding=noncoding,
-            generic_utr_end=protocol_.utr_end if generic else None,
-        )
-    except utr_reference.MissingFeatureError as error:
-        raise SettingsError(str(error)) from error
+    return core.prepare_utr_reference_regions(
+        gtf,
+        selected_feature(feature, protocol_),
+        store=store,
+        extension=extension,
+        noncoding=noncoding,
+        generic_utr_end=protocol_.utr_end if generic else None,
+    )
 
 
 def create_protocol(platform: str, version: int, **settings: Any) -> Protocol:
     """protocol.create, whose refusals of the settings become SettingsError.
 
     Raises:
-        SettingsError: If the protocol refuses its settings, such as
-            --dedup-strategy for a protocol without UMIs.
+        SettingsError: If a BAM file is given twice, or the protocol refuses
+            its settings, such as --dedup-strategy for a protocol without UMIs.
+        InputError: If the annotations file is missing or unreadable.
     """
     from pathlib import Path
 
     from utrcalling.core import protocol
 
     paths = settings.get("alignments", [])
-    if len(set(Path(path).resolve() for path in paths)) != len(paths):
-        raise SettingsError("Give each BAM file just once.")
+    resolved = [Path(path).resolve() for path in paths]
+    repeated = next(
+        (path for path, full in zip(paths, resolved, strict=True) if resolved.count(full) > 1), None
+    )
+    if repeated is not None:
+        raise SettingsError(
+            f"-a/--alignments gives {repeated} more than once: give each BAM file once."
+        )
     try:
         return protocol.create(platform, version, **settings)
+    except UtrcallingError:
+        raise
     except ValueError as error:
         raise SettingsError(str(error)) from error
 
@@ -583,11 +590,12 @@ StoreIntermediate = Annotated[
     ),
 ]
 LogLevel = Annotated[
-    str,
+    Literal["debug", "info", "warning", "error"],
     Parameter(
         name=("--log-level", "-l"),
+        converter=lowercase_choice,
         group=OUTPUT,
-        help="Level of the messages to show: debug, info, warning or error.",
+        help="Level of the messages to show.",
     ),
 ]
 NoLogFile = Annotated[

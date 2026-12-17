@@ -616,7 +616,7 @@ class TestSmoothCounts(unittest.TestCase):
         counts = np.array([[1.0], [3.0]])
         graph = scipy.sparse.csr_matrix([[0, 1], [1, 0]], dtype=float)
         np.testing.assert_allclose(ap.smooth_counts(counts, graph, 0).toarray(), counts)
-        with self.assertRaisesRegex(ValueError, "0 or more"):
+        with self.assertRaisesRegex(ValueError, "smooth 0 times or more"):
             ap.smooth_counts(counts, graph, -1)
         with self.assertRaisesRegex(ValueError, "a row and a column per cell"):
             ap.smooth_counts(counts, scipy.sparse.eye(3), 1)
@@ -627,9 +627,9 @@ class TestNeighbourGraph(unittest.TestCase):
         adata = _sites_matrix()
         adata.obsp["connectivities"] = scipy.sparse.csr_matrix(np.eye(6))
         self.assertEqual(ap.neighbour_graph(adata, "connectivities").shape, (6, 6))
-        with self.assertRaisesRegex(ValueError, "it has: connectivities"):
+        with self.assertRaisesRegex(ValueError, "it has connectivities"):
             ap.neighbour_graph(adata, "distances")
-        with self.assertRaisesRegex(ValueError, "it has: none"):
+        with self.assertRaisesRegex(ValueError, "it has none"):
             ap.neighbour_graph(_sites_matrix(), "connectivities")
 
 
@@ -680,13 +680,13 @@ class TestPseudobulk(unittest.TestCase):
         self.assertListEqual(sorted(units.obs["pseudotime_bin"].unique()), [1, 2])
 
     def test_errors(self):
-        with self.assertRaisesRegex(ValueError, "No column donor"):
+        with self.assertRaisesRegex(ValueError, "have no column donor"):
             ap.pseudobulk(self.cells, by=["donor"])
         with self.assertRaisesRegex(ValueError, "phase is not numeric"):
             ap.pseudobulk(self.cells, by=["sample"], bins={"phase": 2})
         with self.assertRaisesRegex(ValueError, "flag is not numeric"):
             ap.pseudobulk(self.cells, by=["sample"], bins={"flag": 2})
-        with self.assertRaisesRegex(ValueError, "1 or more bins"):
+        with self.assertRaisesRegex(ValueError, "1 bin or more"):
             ap.pseudobulk(self.cells, by=["sample"], bins={"pseudotime": 0})
         with self.assertRaisesRegex(ValueError, "the largest has 3"):
             ap.pseudobulk(self.cells, by=["sample"], min_cells=4)

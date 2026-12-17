@@ -7,7 +7,6 @@ version 5.1.0: the same UTRs, names and columns.
 
 from __future__ import annotations
 
-import gzip
 import heapq
 import io
 import re
@@ -19,6 +18,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from utrcalling.core import inputs
+from utrcalling.core.errors import InputError, listed
 from utrcalling.core.module_log import module_logger
 
 # The columns of a GTF file before its attributes.
@@ -52,24 +53,28 @@ def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
     """
     logger = module_logger()
     logger.info("Reading the GTF file")
-    opener = gzip.open if str(gtf_file).endswith(".gz") else open
-    with opener(gtf_file, "rt") as gtf:
+    with inputs.open_text(gtf_file, "GTF file") as gtf:
         if feature is None:
             text = gtf.read()
         else:
             marker = f"\t{feature}\t"
             text = "".join(line for line in gtf if marker in line)
-    table = pd.read_csv(
-        io.StringIO(text),
-        sep="\t",
-        comment="#",
-        names=[*GTF_COLUMNS, "attribute"],
-        skipinitialspace=True,
-        skip_blank_lines=True,
-        dtype={"start": np.int64, "end": np.int64, "score": np.float32, "seqname": str},
-        na_values=".",
-        converters={"frame": lambda frame: 0 if frame == "." else int(frame)},
-    )
+    try:
+        table = pd.read_csv(
+            io.StringIO(text),
+            sep="\t",
+            comment="#",
+            names=[*GTF_COLUMNS, "attribute"],
+            skipinitialspace=True,
+            skip_blank_lines=True,
+            dtype={"start": np.int64, "end": np.int64, "score": np.float32, "seqname": str},
+            na_values=".",
+            converters={"frame": lambda frame: 0 if frame == "." else int(frame)},
+        )
+    except ValueError as error:  # pandas' ParserError too
+        raise InputError(
+            f"{gtf_file} is not a GTF file: {malformed_row(gtf_file, feature)}"
+        ) from error
     for column in ("seqname", "source", "strand", "frame"):
         table[column] = [str(value) for value in table[column]]
     if feature is not None:
@@ -82,8 +87,63 @@ def read_gtf(gtf_file: str, feature: str | None = None) -> pd.DataFrame:
     return table
 
 
-class MissingFeatureError(ValueError):
+class MissingFeatureError(InputError):
     """A GTF without rows of the UTR feature asked for."""
+
+
+def malformed_row(gtf_file: str | Path, feature: str | None = None) -> str:
+    """What is wrong with the first row of a GTF file that is not a GTF row.
+
+    Args:
+        gtf_file: Path to the GTF file (plain or gzipped).
+        feature: Only look at the rows of this feature, as read_gtf reads them.
+
+    Returns:
+        A sentence, as in "line 4 has 12 tab-separated columns, not 9.".
+    """
+    marker = None if feature is None else f"\t{feature}\t"
+    with inputs.open_text(gtf_file, "GTF file") as gtf:
+        for number, line in enumerate(gtf, start=1):
+            if line.startswith("#") or not line.strip() or (marker and marker not in line):
+                continue
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) != len(GTF_COLUMNS) + 1:
+                return f"line {number} has {len(fields)} tab-separated columns, not 9."
+            start, end, score = fields[3], fields[4], fields[5]
+            if not (start.isdigit() and end.isdigit()):
+                return f"line {number} has start {start!r} and end {end!r}, not whole numbers."
+            if score not in (".", "") and not _is_number(score):
+                return f"line {number} has score {score!r}, not a number or '.'."
+    return "its rows do not have the 9 tab-separated columns of GTF rows."
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def looks_like_gff3(gtf_file: str | Path) -> bool:
+    """Whether a file given as a GTF file is a GFF3 file, whose attributes are key=value."""
+    with inputs.open_text(gtf_file, "GTF file") as gtf:
+        for line in gtf:
+            if line.startswith("##gff-version 3"):
+                return True
+            if line.startswith("#") or not line.strip():
+                continue
+            attributes = line.rstrip("\n").split("\t")[-1]
+            return "=" in attributes.split(";")[0] and '"' not in attributes
+    return False
+
+
+# What to do with a GFF3 file given as the GTF file.
+GFF3_ADVICE = (
+    "is a GFF3 file, whose attributes are written key=value: utrcalling reads GTF files "
+    '(gene_id "value";). Give the GTF file of the same annotation release, or convert this '
+    "one, as with gffread -T"
+)
 
 
 # The codon that tells each end-specific feature's part of generic UTR rows.
@@ -94,8 +154,7 @@ _LISTED_TYPES = 20
 
 def feature_types(gtf_file: str | Path) -> Counter[str]:
     """Count the rows of each feature type (column 3) of a GTF file."""
-    opener = gzip.open if str(gtf_file).endswith(".gz") else open
-    with opener(gtf_file, "rt") as gtf:
+    with inputs.open_text(gtf_file, "GTF file") as gtf:
         return Counter(
             fields[2]
             for fields in (line.split("\t", 8) for line in gtf if not line.startswith("#"))
@@ -119,7 +178,9 @@ def missing_feature_message(gtf_file: str | Path, feature: str, utr_end: str | N
     """
     types = feature_types(gtf_file)
     if not types:
-        return f"{gtf_file} has no GTF rows (9 tab-separated columns)."
+        return f"{gtf_file} is not a GTF file: it has no rows of 9 tab-separated columns."
+    if looks_like_gff3(gtf_file):
+        return f"{gtf_file} {GFF3_ADVICE}."
     # Generic rows are classified in any case, explicit ones read as spelled.
     present = {kind.casefold() for kind in types}
     if utr_end is not None and feature.casefold() == "utr" and f"{utr_end}_utr" in types:
@@ -136,12 +197,10 @@ def missing_feature_message(gtf_file: str | Path, feature: str, utr_end: str | N
         )
     if utr_end is not None and feature.casefold() != "utr":
         feature = f"{feature} or generic UTR"
-    names = sorted(types, key=str.casefold)
-    listed = ", ".join(names[:_LISTED_TYPES])
-    if len(names) > _LISTED_TYPES:
-        listed += f" and {len(names) - _LISTED_TYPES} more"
+    kinds = sorted(types, key=str.casefold)
+    names = listed(kinds, shown=_LISTED_TYPES)
     return (
-        f"{gtf_file} has no {feature} rows. Its feature types (column 3) are: {listed}. "
+        f"{gtf_file} has no {feature} rows. Its feature types (column 3) are: {names}. "
         "Check -f/--feature, and that this is the GTF you meant."
     )
 
@@ -161,7 +220,6 @@ def read_exons(gtf_file: str, transcripts: bool = False) -> pd.DataFrame:
         names it, or ``transcript_type``, as GENCODE does) and ``gene_name``.
         Missing attributes are "".
     """
-    opener = gzip.open if str(gtf_file).endswith(".gz") else open
     columns: dict[str, list[str]] = {name: [] for name in ("seqname", "start", "end", "strand")}
     attributes = {"gene_id": _GENE_ID}
     if transcripts:
@@ -171,13 +229,17 @@ def read_exons(gtf_file: str, transcripts: bool = False) -> pd.DataFrame:
             "gene_name": _GENE_NAME,
         }
     columns |= {name: [] for name in attributes}
-    with opener(gtf_file, "rt") as gtf:
+    with inputs.open_text(gtf_file, "GTF file") as gtf:
         for line in gtf:
             if "\texon\t" not in line or line.startswith("#"):
                 continue
             fields = line.split("\t", 8)
             if fields[2] != "exon":
                 continue
+            if len(fields) != len(GTF_COLUMNS) + 1 or not (
+                fields[3].isdigit() and fields[4].isdigit()
+            ):
+                raise InputError(f"{gtf_file} is not a GTF file: {malformed_row(gtf_file, 'exon')}")
             for name, field in zip(
                 ("seqname", "start", "end", "strand"), (0, 3, 4, 6), strict=True
             ):

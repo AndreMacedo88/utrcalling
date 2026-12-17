@@ -240,11 +240,13 @@ class TestReplicates(unittest.TestCase):
     def test_strata_and_column_errors(self):
         with self.assertRaisesRegex(ValueError, "add --permute"):
             su.site_usage(self.cells, "~ condition", strata="family")
-        with self.assertRaisesRegex(ValueError, "No column donor"):
+        with self.assertRaisesRegex(ValueError, "have no column donor"):
             su.site_usage(self.cells, "~ condition", replicates="donor")
         missing = self.cells.copy()
         missing.obs["sample"] = missing.obs["sample"].where(missing.obs["batch"] > 0)
-        with self.assertRaisesRegex(ValueError, "units of the models have no sample"):
+        with self.assertRaisesRegex(
+            ValueError, "The models have 30 units without a value in sample"
+        ):
             su.site_usage(missing, "~ condition", replicates="sample")
 
     def test_permuting_within_samples(self):

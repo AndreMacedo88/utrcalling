@@ -115,21 +115,26 @@ def count(
         call_peaks_method=peak_caller,
     )
 
-    from utrcalling.commands.options import SettingsError
+    from utrcalling.core.errors import SettingsError
 
     paths = [Path(path).resolve() for path in utr_sizes_counts]
     if len(set(paths)) != len(paths) or (
         len(paths) > 1 and any(path.name.startswith("UTR_sizes_counts_merged_") for path in paths)
     ):
-        raise SettingsError("Give each original mapping once, or a single merged file by itself.")
+        raise SettingsError(
+            "-c/--utr-sizes-counts gives a mappings file twice, or a merged one with others: "
+            "give each BAM file's mappings once, or a merged file alone."
+        )
     utr_reference_regions = helpers.load_annotations(utr_annotation)
     read_mappings = [
-        helpers.check_if_path_and_open(path, method="parquet") for path in utr_sizes_counts
+        helpers.check_if_path_and_open(path, "parquet", "read mappings file (.parquet)")
+        for path in utr_sizes_counts
     ]
     if any("sources" not in frame.attrs for frame in read_mappings):
         logger.warning(
-            "Legacy mappings lack source metadata. Sample assignments cannot be verified. "
-            "Remap the original BAMs before interpreting counts."
+            "These read mappings were stored by a version before 6.0.0, without the BAM "
+            "files and settings they come from, so count cannot check them against the "
+            "annotations file: map the BAM files again before you interpret the counts."
         )
 
     count_sites(

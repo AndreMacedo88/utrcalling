@@ -28,6 +28,7 @@ import pandas as pd
 import scipy.sparse
 import scipy.stats
 
+from utrcalling.core.errors import InputError, SettingsError, counted, missing_columns
 from utrcalling.core.stats import design as designs
 from utrcalling.core.stats import dirmult, effects, measures, permutation
 
@@ -275,13 +276,13 @@ def _check_matrix(adata: anndata.AnnData) -> scipy.sparse.csc_matrix:
 
     matrix = provenance.recorded(adata).get("matrix", "peaks")
     if matrix == "raw_sizes":
-        raise ValueError(
+        raise InputError(
             "This matrix holds raw sizes: a UTR has hundreds of sizes with a few molecules "
             "each, too many to model. Call its sites (call-peaks), remove the weak ones "
             "(process filter-sites), and test the site counts."
         )
     if matrix in provenance.MEASURES:
-        raise ValueError(
+        raise InputError(
             f"This matrix holds {matrix.replace('_', ' ')}: give the site counts it comes from."
         )
     counts = scipy.sparse.csc_matrix(adata.X)
@@ -291,7 +292,7 @@ def _check_matrix(adata: anndata.AnnData) -> scipy.sparse.csc_matrix:
         or (values < 0).any()
         or not np.equal(values, np.floor(values)).all()
     ):
-        raise ValueError(
+        raise InputError(
             "The matrix holds values that are not counts (negative or fractional): test "
             "the molecule counts of sites, not normalised values."
         )
@@ -305,10 +306,13 @@ def _aligned(
     if column is None:
         return None
     if column not in adata.obs.columns:
-        raise ValueError(f"No column {column} in the cell annotations (.obs)")
+        raise missing_columns([column], adata.obs.columns)
     values = adata.obs[column][design.kept]
     if values.isna().any():
-        raise ValueError(f"{int(values.isna().sum())} units of the models have no {column}")
+        raise InputError(
+            f"The models have {counted(int(values.isna().sum()), 'unit')} without a value "
+            f"in {column}: give every unit one, or leave those units out."
+        )
     return values
 
 
@@ -340,9 +344,11 @@ def _check_replication(
         f"{replicates.name})"
     )
     if engine == "drimseq":
-        raise ValueError(f"{message}{remedy}, or use the dirmult engine with --permute.")
+        raise SettingsError(f"{message}{remedy}, or use the dirmult engine with --permute.")
     if not permute:
-        raise ValueError(f"{message}{remedy}, or add --permute, which swaps it between replicates.")
+        raise SettingsError(
+            f"{message}{remedy}, or add --permute, which swaps it between replicates."
+        )
     module_logger().warning(
         f"{message} Read the permutation p-values, which swap it between replicates."
     )
@@ -552,19 +558,21 @@ def site_usage(
     from utrcalling.core.stats import drimseq
 
     if engine not in ENGINES:
-        raise ValueError(f"Unknown engine {engine!r}: expected one of {', '.join(ENGINES)}")
+        raise SettingsError(f"Unknown engine {engine!r}: expected one of {', '.join(ENGINES)}.")
     if precision_moderation not in MODERATIONS:
-        raise ValueError(
+        raise SettingsError(
             f"Unknown precision moderation {precision_moderation!r}: expected one of "
-            f"{', '.join(MODERATIONS)}"
+            f"{', '.join(MODERATIONS)}."
         )
     stages = tuple(int(stage) for stage in permutations)
     if not stages or stages[0] < 1 or any(b <= a for a, b in itertools.pairwise(stages)):
-        raise ValueError(f"Permutations {stages}: give increasing totals, from 1 up")
+        raise SettingsError(
+            f"--permutations {' '.join(map(str, stages))}: give increasing totals, from 1 up."
+        )
     if min_units < 2:
-        raise ValueError(f"min_units {min_units}: a test needs 2 units or more")
+        raise SettingsError(f"--min-units {min_units}: a test needs 2 units or more.")
     if permute and engine == "drimseq":
-        raise ValueError(
+        raise SettingsError(
             "Permutations refit the model hundreds of times per UTR: use the dirmult engine "
             "with --permute (on the same units) for a permutation p-value."
         )
@@ -573,7 +581,7 @@ def site_usage(
     replicate_values = _aligned(adata, replicates, design)
     strata_values = _aligned(adata, strata, design)
     if strata is not None and not permute:
-        raise ValueError("--strata says how permutations swap values: add --permute")
+        raise SettingsError("--strata says how permutations swap values: add --permute.")
     _check_replication(design, replicate_values, permute, engine)
     scheme = None
     if permute:
@@ -589,7 +597,7 @@ def site_usage(
     var = adata.var
     utrs, utr_sites = _utr_groups(var, utr_name_column)
     if not utrs:
-        raise ValueError("No UTR has two or more sites: there is no site usage to compare.")
+        raise InputError("No UTR has two or more sites: there is no site usage to compare.")
     units_counts = counts[design.kept]
     jobs, skipped, used_sites = _jobs(
         units_counts.tocsc(), utr_sites, var["utr_size"].to_numpy(float), min_units, min_counts
@@ -600,8 +608,9 @@ def site_usage(
     )
     if engine == "dirmult" and any(len(job.rows) < 20 for job in jobs):
         module_logger().warning(
-            "Some UTRs have fewer than 20 measured units. Small-sample chi-squared p-values can be too small. "
-            "Use independent samples and check permutation results where labels are exchangeable."
+            "Some UTRs have fewer than 20 units with molecules, where the chi-squared "
+            "p-values can be too small: use independent samples, and check the results "
+            "with --permute where the labels can be swapped."
         )
     graph = None if smooth_graph is None else ap.neighbour_graph(adata, smooth_graph)
     if graph is not None and chosen is not None:

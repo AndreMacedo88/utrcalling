@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
+from utrcalling.core.errors import SettingsError
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
@@ -99,7 +101,7 @@ def scheme(
     from utrcalling.core.module_log import module_logger
 
     if not tested:
-        raise ValueError(
+        raise SettingsError(
             "The full model adds no variable to shuffle (it only adds interactions of "
             "variables in the reduced model): permutations need a tested variable."
         )
@@ -109,14 +111,14 @@ def scheme(
     constant = constant_within(data, tested, replicate)
     if constant and len(constant) < len(tested):
         varying = [variable for variable in tested if variable not in constant]
-        raise ValueError(
+        raise SettingsError(
             f"{', '.join(constant)} are the same within replicates but {', '.join(varying)} "
             "vary within them: test them separately to permute them."
         )
     others = [variable for variable in reduced_variables if variable not in tested]
     if not constant:
         if strata is not None:
-            raise ValueError(
+            raise SettingsError(
                 "--strata applies when the tested variables are the same for all units of a "
                 "replicate, which then swap them; here they vary within replicates, which "
                 "shuffle them among their own units."
@@ -134,7 +136,7 @@ def scheme(
         stratum = pd.factorize(strata, sort=True)[0]
         spanning = pd.Series(stratum).groupby(replicate).nunique() > 1
         if spanning.any():
-            raise ValueError(
+            raise SettingsError(
                 f"{int(spanning.sum())} replicates have units in several strata: each "
                 "replicate must belong to one stratum."
             )

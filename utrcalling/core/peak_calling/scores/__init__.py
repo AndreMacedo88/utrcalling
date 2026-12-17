@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 import pandas as pd
 
+from utrcalling.core.errors import MissingFileError, SettingsError
 from utrcalling.core.genome import UTR_ENDS
 from utrcalling.core.peak_calling.settings import SCORES
 
@@ -150,17 +151,17 @@ def score_class(name: str, context: ScoreContext) -> type[SiteScore]:
         raise TypeError(f"score {name!r} must be a subclass of SiteScore, not {score_class_!r}")
     if context.utr_end not in score_class_.utr_ends:
         scored = " or ".join(SITES[end] for end in score_class_.utr_ends)
-        raise ValueError(
+        raise SettingsError(
             f"The {name} score scores {scored} sites, not the {SITES[context.utr_end]} "
-            "sites of this matrix."
+            "sites of this matrix: choose another --score."
         )
     for need in score_class_.needs:
         what, option = NEEDS[need]
         path = getattr(context, need)
         if path is None:
-            raise ValueError(f"The {name} score needs {what}: give it with {option}.")
-        if not Path(path).exists():
-            raise FileNotFoundError(f"{option} {path}: no such file")
+            raise SettingsError(f"The {name} score needs {what}: give it with {option}.")
+        if not Path(path).is_file():
+            raise MissingFileError(f"There is no file at {path}, which {option} gives.")
     return score_class_
 
 

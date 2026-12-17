@@ -84,15 +84,26 @@ class TestBuild(unittest.TestCase):
             design.build(obs, "~ depth + twice + pseudotime", "~ depth + twice")
         self.assertIn("1 columns of the full model are combinations", logs.output[0])
 
+    def test_formula_problems_without_a_place(self):
+        self.assertEqual(design._formula_problem(ValueError("Bad term.")), "Bad term")
+        self.assertEqual(design._formula_problem(ValueError("")), "ValueError")
+
     def test_errors(self):
         obs = _obs()
         with self.assertRaisesRegex(ValueError, "without a response"):
             design.build(obs, "y ~ pseudotime")
         with self.assertRaisesRegex(ValueError, "without a response"):
             design.build(obs, "pseudotime")
-        with self.assertRaisesRegex(ValueError, "Could not read the full model"):
+        with self.assertRaises(ValueError) as refusal:
             design.build(obs, "~ batch +")
-        with self.assertRaisesRegex(ValueError, "The models use donor"):
+        # formulaic's coloured message, on one line: the problem, then where it is
+        self.assertRegex(
+            str(refusal.exception),
+            r"^Could not read the full model '~ batch \+': Operator `\+` has \w+ arguments "
+            r"and/or is misplaced \(at ~ batch \S+\)\.$",
+        )
+        self.assertNotIn("\x1b", str(refusal.exception))
+        with self.assertRaisesRegex(ValueError, "have no column donor:"):
             design.build(obs, "~ donor")
         with self.assertRaisesRegex(ValueError, "Could not evaluate"):
             design.build(obs, "~ bs(batch, df=3)")
@@ -118,7 +129,7 @@ class TestBuild(unittest.TestCase):
         self.assertListEqual(list(built.data.columns), ["batch_number", "depth", "pseudotime"])
         self.assertEqual(built.tested, ("pseudotime",))
         self.assertEqual(built.reduced_variables, ("batch_number", "depth"))
-        with self.assertRaisesRegex(ValueError, "The models use donor_age"):
+        with self.assertRaisesRegex(ValueError, "have no column donor_age:"):
             design.build(_obs(), "~ batch + bs(donor_age, df=3)", "~ batch")
 
     def test_column_names_in_backticks(self):
@@ -197,7 +208,7 @@ class TestContrast(unittest.TestCase):
         built = design.build(self.obs, "~ condition + pseudotime")
         with self.assertRaisesRegex(ValueError, "adds several variables"):
             built.contrast()
-        with self.assertRaisesRegex(ValueError, "depth is not a variable"):
+        with self.assertRaisesRegex(ValueError, "--effect-of depth: it is not a variable"):
             built.contrast("depth")
         with self.assertRaisesRegex(ValueError, "has no level sick"):
             built.contrast("condition", levels=("sick", "control"))

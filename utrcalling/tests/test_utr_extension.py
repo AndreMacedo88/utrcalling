@@ -522,7 +522,7 @@ class TestStopAtEnds(unittest.TestCase):
         self.assertEqual((regions.loc["U2", "start"], regions.loc["U2", "end"]), (5000, 5499))
 
     def test_utrs_that_the_reference_lacks(self):
-        with self.assertRaisesRegex(ValueError, "the reference lacks \\(X1"):
+        with self.assertRaisesRegex(ValueError, "the UTR reference lacks \\(X1"):
             utr_extension.stop_at_ends(
                 _molecules([("U1", "a", 10), ("X1", "a", 5)]), _regions(), "three_prime", 20
             )

@@ -214,6 +214,30 @@ class TestMappingSummary(_MappingTest):
         self.assertEqual(summary["reads"], 60)
         self.assertEqual(summary["molecules"], len(mappings))
 
+    def test_the_log_names_chromosomes_the_bam_lacks_and_the_memory_used(self):
+        protocol_ = protocol.create("standard_10x", 3, annotations=ANNOTATIONS)
+        path = self.tmp / "reads.bam"
+        header = {"HD": {"VN": "1.0", "SO": "coordinate"}, "SQ": [{"SN": "1", "LN": 10_000}]}
+        with pysam.AlignmentFile(str(path), "wb", header=header) as out:
+            out.write(_alignment("kept", 1100))
+        pysam.index(str(path))
+        intervals = {
+            "UTR1": _IntervalData("1", 1000, 1500, "+"),
+            "ELSEWHERE": _IntervalData("2", 1000, 1500, "+"),
+        }
+        with self.assertLogs("utrcalling", level="DEBUG") as logs:
+            mappings = utr_mapping.map_reads_to_utr(
+                str(path), intervals, protocol_, read=protocol_.read_in_pair, parallel=False
+            )
+        self.assertEqual(len(mappings), 1)
+        output = "\n".join(logs.output)
+        self.assertIn(
+            f"WARNING:utrcalling:{path} lacks 1 of the chromosomes with UTRs (2): no read of "
+            "it maps to their UTRs",
+            output,
+        )
+        self.assertIn("DEBUG:utrcalling:Size of mapped reads object in bytes", output)
+
 
 if __name__ == "__main__":
     unittest.main()

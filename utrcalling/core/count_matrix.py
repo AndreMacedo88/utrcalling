@@ -298,7 +298,8 @@ def generate_counts_and_anno(
                 )
             else:
                 logger.warning(
-                    "Sample sheet IDs do not cover the observed libraries. Leaving metadata out."
+                    "The sample_ids of the annotations file do not cover every sample "
+                    "counted, so the matrix gets none of the file's columns (.obs)."
                 )
         return CountMatrixResult(X, peaks_var, peaks_obs)
 

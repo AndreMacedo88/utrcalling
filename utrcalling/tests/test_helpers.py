@@ -103,7 +103,9 @@ class TestLoadAnnotations(unittest.TestCase):
 
     def test_other_files_are_refused_with_a_hint(self):
         # A BED file used to load as a BedTool, which call-peaks then crashed on.
-        with self.assertRaisesRegex(RuntimeError, "utr_reference_regions.parquet"):
+        with self.assertRaisesRegex(
+            ValueError, "not a UTR reference .*utr_reference_regions.parquet"
+        ):
             load_annotations(Path(self.tmpdir) / "utrs_unmerged.bed")
 
 

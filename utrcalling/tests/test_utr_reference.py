@@ -135,7 +135,7 @@ class TestMissingFeatureMessage(unittest.TestCase):
         self.path.write_text("#!genome-build GRCm39\n")
         self.assertEqual(
             utr_reference.missing_feature_message(self.path, "three_prime_utr", "three_prime"),
-            f"{self.path} has no GTF rows (9 tab-separated columns).",
+            f"{self.path} is not a GTF file: it has no rows of 9 tab-separated columns.",
         )
 
     def test_explicit_features_are_listed_against_the_gtf_types(self) -> None:
@@ -179,6 +179,73 @@ class TestMissingFeatureMessage(unittest.TestCase):
         self.assertIn("are: type00, type01,", message)
         self.assertIn("type19 and 5 more. Check", message)
         self.assertNotIn("type20", message)
+
+
+class TestFilesThatAreNotGtf(unittest.TestCase):
+    """Malformed rows and GFF3 files say what is wrong, where (6.3.0)."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.path = self.dir / "genes.gtf"
+
+    def _write(self, *rows: str) -> Path:
+        self.path.write_text("#!genome-build GRCm39\n\n" + "".join(f"{row}\n" for row in rows))
+        return self.path
+
+    def test_the_first_malformed_row_is_named(self) -> None:
+        good = '1\tref\tthree_prime_utr\t1\t9\t.\t+\t.\tgene_id "G";'
+        for row, problem in [
+            ("1\tref\tthree_prime_utr\t1\t9", "line 4 has 5 tab-separated columns, not 9."),
+            (good.replace("\t9\t", "\tnine\t"), "line 4 has start '1' and end 'nine', not whole"),
+            (good.replace("\t.\t+", "\thigh\t+"), "line 4 has score 'high', not a number or '.'."),
+        ]:
+            with self.subTest(problem=problem):
+                self._write(good.replace("\t.\t+", "\t3.5\t+"), row)  # a number is a score
+                self.assertIn(problem, utr_reference.malformed_row(self.path))
+                self.assertIn(problem, utr_reference.malformed_row(self.path, "three_prime_utr"))
+        # Rows of other features are not looked at for one feature.
+        self._write(good, "1\tref\texon\t1")
+        self.assertEqual(
+            utr_reference.malformed_row(self.path, "three_prime_utr"),
+            "its rows do not have the 9 tab-separated columns of GTF rows.",
+        )
+
+    def test_read_gtf_refuses_malformed_rows(self) -> None:
+        rows = '1\tref\tthree_prime_utr\t1\t9\t.\t+\t.\tgene_id "G";'
+        self._write(rows, rows.replace("\tgene_id", "\textra\tgene_id\tmore"))
+        with self.assertRaisesRegex(
+            ValueError, f"^{self.path} is not a GTF file: line 4 has 11 tab-separated columns"
+        ):
+            utr_reference.read_gtf(str(self.path), "three_prime_utr")
+        self._write(rows.replace("\t1\t9\t", "\tone\t9\t"))
+        with self.assertRaisesRegex(ValueError, "line 3 has start 'one' and end '9'"):
+            utr_reference.read_gtf(str(self.path))
+
+    def test_read_exons_refuses_malformed_rows(self) -> None:
+        self._write('1\tref\texon\t1\tlast\t.\t+\t.\tgene_id "G";')
+        with self.assertRaisesRegex(
+            ValueError, "not a GTF file: line 3 has start '1' and end 'last'"
+        ):
+            utr_reference.read_exons(str(self.path))
+        self._write("1\tref\texon\t1\t9\t.\t+")
+        with self.assertRaisesRegex(ValueError, "line 3 has 7 tab-separated columns, not 9"):
+            utr_reference.read_exons(str(self.path))
+
+    def test_gff3_files_are_recognised(self) -> None:
+        gff3 = "1\tensembl\tthree_prime_UTR\t1\t9\t.\t+\t.\tParent=transcript:T1;Name=x"
+        self._write(gff3)
+        self.assertTrue(utr_reference.looks_like_gff3(self.path))
+        self.path.write_text("##gff-version 3\n" + gff3.replace("Parent=transcript:T1;", ""))
+        self.assertTrue(utr_reference.looks_like_gff3(self.path))
+        self.assertEqual(
+            utr_reference.missing_feature_message(self.path, "three_prime_utr", "three_prime"),
+            f"{self.path} {utr_reference.GFF3_ADVICE}.",
+        )
+        for text in ('1\tref\texon\t1\t9\t.\t+\t.\tgene_id "G";\n', "#only a comment\n\n"):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                self.assertFalse(utr_reference.looks_like_gff3(self.path))
 
 
 class TestExtractFeature(unittest.TestCase):

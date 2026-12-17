@@ -6,7 +6,6 @@ None of them changes a count matrix.
 
 from __future__ import annotations
 
-import gzip
 import io
 import itertools
 from collections.abc import Mapping, Sequence
@@ -18,7 +17,8 @@ import pandas as pd
 import scipy.sparse
 import scipy.stats
 
-from utrcalling.core import protocol, provenance
+from utrcalling.core import inputs, protocol, provenance
+from utrcalling.core.errors import InputError, SettingsError, listed, missing_columns
 from utrcalling.core.genome import (
     chromosome_name,
     positioned_utr_end,
@@ -141,7 +141,7 @@ def require_counts(adata: anndata.AnnData) -> None:
     """
     matrix = provenance.recorded(adata).get("matrix")
     if matrix in provenance.MEASURES:
-        raise ValueError(
+        raise InputError(
             f"This matrix holds {matrix.replace('_', ' ')}: give a count matrix "
             "(raw sizes or peaks) instead."
         )
@@ -298,10 +298,7 @@ def batch_consistency(
     """
     require_counts(adata)
     if groupby not in adata.obs.columns:
-        raise KeyError(
-            f"No column {groupby!r} in the cell annotations: "
-            f"choose one of {', '.join(map(str, adata.obs.columns))}"
-        )
+        raise missing_columns([groupby], adata.obs.columns)
     labels = adata.obs[groupby]
     has_group = labels.notna().to_numpy()
     group_of_cell, groups = pd.factorize(labels[has_group].astype(str), sort=True)
@@ -377,22 +374,29 @@ def read_known_sites(path: str | Path) -> pd.DataFrame:
         A table with ``chrom``, ``start``, ``end`` and ``strand`` (``.`` when
         the file has none).
     """
-    opener = gzip.open if str(path).endswith(".gz") else open
-    with opener(path, "rt") as bed_file:
+    with inputs.open_text(path, "BED file") as bed_file:
         lines = [line for line in bed_file if not line.startswith(("#", "track", "browser"))]
     first = lines[0].split("\t") if lines else []
     if len(first) > 1 and not first[1].strip().isdigit():  # column names
         lines = lines[1:]
-    bed = pd.read_csv(io.StringIO("".join(lines)), sep="\t", header=None, dtype={0: str})
-    known = pd.DataFrame(
-        {
-            "chrom": bed[0].to_numpy(),
-            "start": bed[1].astype(np.int64).to_numpy(),
-            "end": bed[2].astype(np.int64).to_numpy(),
-            # Lines without a strand count on both strands.
-            "strand": bed[5].fillna(".").astype(str).to_numpy() if bed.shape[1] >= 6 else ".",
-        }
-    )
+    if not lines:
+        raise InputError(f"{path} has no sites: a BED file has a line per site.")
+    try:
+        bed = pd.read_csv(io.StringIO("".join(lines)), sep="\t", header=None, dtype={0: str})
+        known = pd.DataFrame(
+            {
+                "chrom": bed[0].to_numpy(),
+                "start": bed[1].astype(np.int64).to_numpy(),
+                "end": bed[2].astype(np.int64).to_numpy(),
+                # Lines without a strand count on both strands.
+                "strand": bed[5].fillna(".").astype(str).to_numpy() if bed.shape[1] >= 6 else ".",
+            }
+        )
+    except (ValueError, KeyError) as error:  # pandas' ParserError too
+        raise InputError(
+            f"{path} is not a BED file: its lines need tab-separated chromosome, start "
+            "and end (whole numbers), then optionally name, score and strand."
+        ) from error
     return known
 
 
@@ -451,9 +455,10 @@ def known_site_distances(
     strands = var["strand"].astype(str).to_numpy()
     known_chroms = known_sites["chrom"].map(chromosome_name).astype(str).to_numpy()
     if not set(chroms) & set(known_chroms):
-        raise ValueError(
-            "No chromosome of the matrix is among the known sites': check that both "
-            "come from the same genome assembly."
+        raise InputError(
+            f"The known sites have none of the matrix's chromosomes ({listed(sorted(set(chroms)))}), "
+            f"with or without chr: they have {listed(sorted(set(known_chroms)))}. Give known "
+            "sites of the genome assembly that the reads were aligned to."
         )
 
     distance = np.full(adata.n_vars, np.inf)
@@ -545,7 +550,7 @@ def priming_artefacts(
     """
     utr_end = positioned_utr_end(adata, utr_end)
     if utr_end == "three_prime" and window < 1:
-        raise ValueError(f"window {window}: look at 1 nt after each site or more")
+        raise SettingsError(f"-w/--window {window}: look at 1 nt or more after each site.")
     tso_end = _tso_end(adata, tso) if utr_end == "five_prime" else ""
     positions = site_positions(adata.var, utr_end)
     table = site_table(adata, positions)
@@ -602,13 +607,13 @@ def _tso_end(adata: anndata.AnnData, tso: str | None) -> str:
             )
             tso = protocol_.template_switching_oligo
     if tso is None:
-        raise ValueError(
-            "Strand invasion needs the template-switching oligo (TSO): the matrix "
-            "records no protocol that has one. Give it (or its 3' end)."
+        raise SettingsError(
+            "Strand invasion needs the template-switching oligo (TSO), and the matrix "
+            "records no protocol that has one: give it (or its 3' end) with --tso."
         )
     tso = tso.upper()
     if not tso or set(tso) - set("ACGTN"):
-        raise ValueError(f"TSO {tso!r}: write it with A, C, G, T and N (random bases)")
+        raise SettingsError(f"--tso {tso}: write the TSO with A, C, G, T and N (random bases).")
     return tso[-TSO_END:]
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -10,6 +9,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from utrcalling.core import inputs
+from utrcalling.core.errors import InputError
 from utrcalling.core.module_log import module_logger
 from utrcalling.core.utr_reference import _GENE_ID, _GENE_NAME, _TRANSCRIPT_ID
 
@@ -67,8 +68,7 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
     transcripts: defaultdict[tuple[str, str, str, str], _Transcript] = defaultdict(_Transcript)
     rejected: Counter[str] = Counter()
     utr_rows = 0
-    opener = gzip.open if str(gtf).endswith(".gz") else open
-    with opener(gtf, "rt") as source:
+    with inputs.open_text(gtf, "GTF file") as source:
         for line in source:
             if line.startswith("#"):
                 continue
@@ -90,16 +90,17 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
                 or gene[1] in ("", ".")
                 or tx[1] in ("", ".")
             ):
-                rejected["missing strand or ID"] += 1
+                rejected["no strand, gene_id or transcript_id"] += 1
                 continue
             model = transcripts[chrom, strand, gene[1], tx[1]]
             if invalid and any(tag in (partial, "bicistronic") for tag in _TAG.findall(attrs)):
                 model.incomplete = True
-            start, end = int(lo), int(hi)
-            if start < 1 or end < start:
-                raise ValueError(
-                    f"Invalid GTF interval for transcript {tx[1]} at {chrom}:{lo}-{hi}"
+            if not (lo.isdigit() and hi.isdigit()) or not 1 <= int(lo) <= int(hi):
+                raise InputError(
+                    f"{gtf} has a {cols[2]} row of transcript {tx[1]} at {chrom}:{lo}-{hi}: "
+                    "GTF rows need whole-number start and end, with 1 <= start <= end."
                 )
+            start, end = int(lo), int(hi)
             coords = _oriented(start, end, (strand == "+") == five_prime)
             if kind == "cds":
                 model.coding.append(coords)
@@ -121,7 +122,7 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
             outside = max((b for _, b in model.coding), default=None)
             uncertain = sum(outside is None or end > outside for _, end, _, _ in model.utrs)
             if uncertain:
-                rejected["missing or ambiguous coding boundary"] += uncertain
+                rejected["no clear end of the coding sequence"] += uncertain
             continue
         edge, bases = boundary
         for left, right, score, gene_name in model.utrs:
@@ -130,20 +131,31 @@ def classify(gtf: str, utr_end: str) -> tuple[pd.DataFrame, dict[str, int | str]
             # A GENCODE UTR can include the stop codon. Never bridge a
             # coding interval or invent bases between two exons.
             if left <= edge and sum(left <= base for base in bases) != edge - left + 1:
-                rejected["overlaps coding sequence"] += 1
+                rejected["coding bases"] += 1
                 continue
             start, end = _oriented(max(left, edge + 1), right, (strand == "+") == five_prime)
             rows.append((chrom, start, end, gene_id, score, strand, transcript_id, gene_name))
     if not rows:
-        raise ValueError(
-            f"Generic UTR rows yielded no {utr_end}_utr features. Supply explicit end-specific "
-            f"rows or a GTF with gene_id, transcript_id, strand, CDS and a complete {codon}."
+        side, other_side = ("5'", "3'") if five_prime else ("3'", "5'")
+        if rejected:
+            why = "rows left out: " + "; ".join(
+                f"{count} with {reason}" for reason, count in rejected.most_common()
+            )
+        else:
+            why = f"all are on the {other_side} side of their coding sequences"
+        raise InputError(
+            f"No generic UTR row of {gtf} ({utr_rows} in all) could be told to be a {side} "
+            f"UTR ({why}). That needs each transcript's CDS rows and complete "
+            f"{codon.replace('_', ' ')}, with gene_id, transcript_id and a strand: give a "
+            f"GTF that has them, as GENCODE's do, or {utr_end}_utr rows."
         )
     if rejected:
         module_logger().warning(
-            "Skipped GTF records while classifying generic UTRs for %s (%s).",
-            utr_end,
-            dict(rejected),
+            "Left out %d rows of %s while telling the %s UTRs among its generic UTR rows: %s",
+            sum(rejected.values()),
+            gtf,
+            "5'" if five_prime else "3'",
+            "; ".join(f"{count} with {reason}" for reason, count in rejected.most_common()),
         )
     table = pd.DataFrame.from_records(
         rows,

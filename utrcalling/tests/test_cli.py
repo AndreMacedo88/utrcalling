@@ -54,6 +54,22 @@ def _help(*command):
     return console.file.getvalue()
 
 
+def _cli_error(*args):
+    """Run `utrcalling <args>` in this process, expecting a clean error: its exit code and message."""
+    from utrcalling import runtime
+
+    stderr = io.StringIO()
+    with (
+        mock.patch.object(sys, "argv", ["utrcalling", *map(str, args)]),
+        contextlib.redirect_stderr(stderr),
+    ):
+        try:
+            runtime.main()
+        except SystemExit as stop:
+            return stop.code, " ".join(stderr.getvalue().replace("│", " ").split())
+    raise AssertionError(f"utrcalling {' '.join(map(str, args))} did not stop")
+
+
 RUN = ["run", "annotation.gtf", "-a", "sample.bam", "-A", "anno.csv"]
 
 COUNT = ["count", "utr_reference.parquet", "-c", "mappings.parquet"]
@@ -621,7 +637,12 @@ class TestUmiOptions(unittest.TestCase):
                 dedup_strategy="position",
             )
         self.assertIsInstance(refusal.exception, ValueError)
-        self.assertIsInstance(refusal.exception.__cause__, ValueError)
+        # Other refusals of the settings, as by the kernel's check, become SettingsError too.
+        with self.assertRaisesRegex(SettingsError, "Unknown kernel 'boxy'") as refusal:
+            create_protocol(
+                "truseq", 1, annotations=pd.DataFrame({"sample_id": ["S1"]}), kde_kernel="boxy"
+            )
+        self.assertIs(type(refusal.exception.__cause__), ValueError)
 
 
 class _StopAfterMapping(Exception):
@@ -638,6 +659,7 @@ class TestToolsForwardCores(unittest.TestCase):
     def _mapping_n_jobs(self, tool, **kwargs):
         with (
             mock.patch("utrcalling.core.protocol.create"),
+            mock.patch("utrcalling.core.utr_mapping.check_alignments"),
             mock.patch("utrcalling.core.core.prepare_utr_reference_regions"),
             mock.patch(
                 "utrcalling.core.core.map_aligned_reads", side_effect=_StopAfterMapping
@@ -720,7 +742,13 @@ class TestOptimizeNeedsTheGenome(unittest.TestCase):
                     message="The known-sites score needs a BED file of known sites: give it "
                     "with --known-sites",
                 )
-                self._refused(tool, *args, **kwargs, genome="missing.fa", message="no such file")
+                self._refused(
+                    tool,
+                    *args,
+                    **kwargs,
+                    genome="missing.fa",
+                    message="no file at missing.fa, which --genome gives",
+                )
                 self._refused(
                     tool,
                     *args,
@@ -1143,7 +1171,9 @@ class TestQcCommands(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["utrcalling", "run"]):
             provenance.record(sites, matrix="peaks")
         sites.write_h5ad(self.tmp / "peaks.h5ad")
-        with self.assertRaisesRegex(ValueError, "holds peaks: give the raw sizes of run -r"):
+        with self.assertRaisesRegex(
+            ValueError, "holds peaks: give the raw sizes that run -r writes"
+        ):
             peaks(str(self.tmp / "peaks.h5ad"), str(self.tmp / "out.tsv"))
         # Matrices without a record are taken for raw sizes.
         peaks(str(self.tmp / "sites.h5ad"), str(self.tmp / "out.tsv"), bandwidth=12, cores=1)
@@ -1344,10 +1374,12 @@ class TestSiteUsageCommands(unittest.TestCase):
         self.assertEqual(provenance.recorded(smooth)["smoothing"], "connectivities x 3")
         # Averaging over neighbours narrows the spread of single cells' indices.
         self.assertLess(float(np.nanvar(smooth.X)), float(np.nanvar(index.X)))
-        with self.assertRaisesRegex(ValueError, "holds length index"):
-            self.utrcalling(
-                "tools", "length-index", self.tmp / "index.h5ad", self.tmp / "again.h5ad"
-            )
+        code, message = _cli_error(
+            "tools", "length-index", self.tmp / "index.h5ad", self.tmp / "again.h5ad"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("This matrix holds length index: give a count matrix", message)
+        self.assertNotIn("Traceback", message)
 
     def test_site_usage_writes_the_utrs_the_sites_and_the_settings(self):
         out = self.tmp / "pseudotime.tsv"

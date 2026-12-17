@@ -74,6 +74,7 @@ def count_sites(
 
     from utrcalling.commands import _optimize
     from utrcalling.core import core, count_matrix, qc, storage, utr_extension
+    from utrcalling.core.errors import SettingsError, listed
     from utrcalling.core.module_log import module_logger
     from utrcalling.core.peak_calling.callers import get_caller
     from utrcalling.core.peak_calling.settings import OPTIMIZE
@@ -86,21 +87,27 @@ def count_sites(
     logger = module_logger()
     reference_settings = _reference_settings(utr_reference_regions, protocol_)
     frames = read_mappings if isinstance(read_mappings, list) else [read_mappings]
-    from utrcalling.commands.options import SettingsError
-
     sources = [source for frame in frames for source in frame.attrs.get("sources", [])]
     if len(sources) != len(set(sources)):
-        raise SettingsError("Input mappings include the same BAM more than once.")
-    if any("merged" in frame.attrs for frame in frames) and (
-        len(frames) != 1 or frames[0].attrs["merged"] != protocol_.merge_method
-    ):
-        raise SettingsError("Use a merged file alone with its original --batch-merge-method.")
+        raise SettingsError(
+            "The read mappings hold the same BAM file's mappings more than once: give each "
+            "BAM file's mappings once."
+        )
+    merge_methods = sorted(
+        {str(frame.attrs["merged"]) for frame in frames if "merged" in frame.attrs}
+    )
+    if merge_methods and (len(frames) != 1 or merge_methods != [protocol_.merge_method]):
+        raise SettingsError(
+            "Give merged read mappings alone, with the --batch-merge-method that merged "
+            f"them ({listed(merge_methods)})."
+        )
     if sources:
         expected_contract = core.mapping_contract(utr_reference_regions, protocol_)
         if any(frame.attrs.get("mapping_contract") != expected_contract for frame in frames):
             raise SettingsError(
-                "Mapping reference, protocol, cell list or sample assignment differs. "
-                "Use the original sample sheet or remap with this version."
+                "The read mappings were made with another UTR reference, protocol, cell list "
+                "or sample assignment: give count the UTR reference, -p and -v, -L and the "
+                "annotations file that map-reads had, or map the reads again."
             )
     # Older corrected files may have no source manifest or algorithm ID.
     # Never label their molecules with another file's correction settings.
@@ -110,8 +117,8 @@ def count_sites(
         for frame in frames
     ):
         raise SettingsError(
-            "Input mappings disagree on deduplication or strandedness. "
-            "Remap all inputs with the same UMI correction algorithm and settings."
+            "The read mappings differ in duplicate removal, UMI error correction or "
+            "strandedness: map all the BAM files with the same settings."
         )
     # Stored read mappings carry their mapping summary too (pandas 2.1 or later).
     mapped = [frame.attrs.get("mapping_summary", {"molecules": len(frame)}) for frame in frames]
@@ -188,7 +195,9 @@ def count_sites(
     if isinstance(protocol_, (ProtocolTruseq, ProtocolStandardSmartseq3, ProtocolStandardTenx3)):
         settings["site_evidence"] = "fragment_end"
         logger.warning(
-            "Fragment-end peaks summarize aligned fragments. Validate cleavage sites with independent end-capture data."
+            "The sites of this protocol are where aligned fragments end, near the RNA "
+            "ends but not at them: confirm them with data that capture the RNA ends "
+            "before you read them as cleavage or start sites."
         )
     if protocol_.barcode_whitelist is not None:
         logger.info(
@@ -264,8 +273,8 @@ def _reference_settings(reference: pd.DataFrame, protocol_: Protocol) -> dict[st
         SettingsError: If the reference was made for the other end of the UTRs
             than the protocol's reads mark.
     """
-    from utrcalling.commands.options import SettingsError
     from utrcalling.core import utr_extension
+    from utrcalling.core.errors import SettingsError
     from utrcalling.core.module_log import module_logger
 
     settings = dict(reference.attrs.get("utr_reference", {}))

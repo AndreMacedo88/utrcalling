@@ -38,14 +38,22 @@ def pas_distance(
     """
     from utrcalling.core import genome, helpers, provenance, storage
     from utrcalling.core import peak_calling_anndata as pc
+    from utrcalling.core.errors import InputError, listed
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
     end = provenance.recorded(adata).get("utr_end", "three_prime")
     if genome.positioned_utr_end(adata, end) != "three_prime":
-        raise ValueError("PAS distances require a 3' UTR matrix.")
+        raise InputError(
+            "qc pas-distance measures how far 3' sites lie from polyadenylation signals, "
+            "and this matrix holds 5' sites."
+        )
     names = genome.chromosome_names(genome_path, adata.var["chrom"].astype(str).unique())
+    lacking = sorted(chrom for chrom, name in names.items() if name is None)
+    if lacking:
+        raise InputError(
+            f"{genome_path} lacks chromosomes of the matrix ({listed(lacking)}), with or "
+            "without chr: give the genome of the assembly that the reads were aligned to."
+        )
     adata.var["chrom"] = adata.var["chrom"].astype(str).map(names)
-    if adata.var["chrom"].isna().any():
-        raise ValueError("The genome lacks chromosomes present in the matrix.")
     table = pc.pas_distance_table(adata=adata, genome=genome_path, hamming=hamming, n_jobs=cores)
     storage.write_table(table, out_path)

@@ -207,7 +207,7 @@ class TestRemovePeaksBelowCountByGroup(unittest.TestCase):
         self.assertListEqual(self._kept(adata, threshold=0.1, group_by="Treatment"), [])
 
     def test_an_unknown_column_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "No column 'Genotype' in the cell annotations"):
+        with self.assertRaisesRegex(ValueError, "have no column Genotype: they have Treatment"):
             pca.remove_peaks_below_count(self.adata, group_by="Genotype")
 
     def test_the_filter_of_eugenias_thesis(self):
@@ -680,7 +680,7 @@ class TestPasDistanceHamming(unittest.TestCase):
         self.assertListEqual(sorted(self._distances(1).tolist()), [14] * 5 + [15] * 20 + [16] * 8)
 
     def test_negative_hamming_raises(self):
-        with self.assertRaisesRegex(ValueError, "Hamming distance of -1"):
+        with self.assertRaisesRegex(ValueError, "-H/--hamming -1: give 0 mismatches or more"):
             pca._find_pas(self.adata.var, genome=str(self.genome), hamming=-1)
 
 

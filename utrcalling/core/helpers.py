@@ -4,12 +4,14 @@ import os
 import pathlib
 import pickle
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
 import pandas as pd
 
-from utrcalling.core import module_log
+from utrcalling.core import inputs, module_log
+from utrcalling.core.errors import InputError
 
 if TYPE_CHECKING:
     import anndata
@@ -162,49 +164,89 @@ def check_if_exists_and_mkdir(folders_path: str | pathlib.Path) -> None:
 def check_if_path_and_open(
     to_check: str | pathlib.PurePath | pd.DataFrame,
     method: Literal["parquet", "pickle_pandas", "csv"] = ...,
+    what: str | None = ...,
 ) -> pd.DataFrame: ...
 @overload
 def check_if_path_and_open(
-    to_check: str | pathlib.PurePath | anndata.AnnData, method: Literal["h5ad"]
+    to_check: str | pathlib.PurePath | anndata.AnnData,
+    method: Literal["h5ad"],
+    what: str | None = ...,
 ) -> anndata.AnnData: ...
 @overload
-def check_if_path_and_open(to_check: object, method: Literal["pickle"]) -> object: ...
-def check_if_path_and_open(to_check: object, method: str = "parquet") -> object:
+def check_if_path_and_open(
+    to_check: object, method: Literal["pickle"], what: str | None = ...
+) -> object: ...
+def check_if_path_and_open(
+    to_check: object, method: str = "parquet", what: str | None = None
+) -> object:
     """If the input is a file path, load it using the specified method; otherwise pass through.
 
     Args:
         to_check: A file path (str or Path) to load, or an already-loaded object.
         method: File format to use for loading ('parquet', 'pickle', 'pickle_pandas',
             'h5ad', or 'csv').
+        what: What the file is, for the error messages, as in "UTR reference
+            (.parquet)"; by default, the format's name.
 
     Returns:
         The loaded object if a path was given, or the original object unchanged.
-    """
-    if isinstance(to_check, (str, pathlib.PurePath)):
-        method = method.lower()
-        if method == "parquet":
-            output = pd.read_parquet(to_check)
-        elif method == "pickle":
-            with pathlib.Path(to_check).open("rb") as input_file:
-                output = pickle.load(input_file)
-        elif method == "pickle_pandas":
-            output = pd.read_pickle(to_check)
-        elif method == "h5ad":
-            import anndata as ad
 
-            output = ad.read_h5ad(to_check)
-        elif method == "csv":
-            identifiers = {
-                col: str
-                for col in pd.read_csv(to_check, nrows=0)
-                if "sample_id" in col.lower() or "barcode" in col.lower()
-            }
-            output = pd.read_csv(to_check, sep=",", dtype=identifiers)
-        else:
-            raise RuntimeError(f"Method {method} not implemented yet")
-        return output
-    else:
+    Raises:
+        MissingFileError: If nothing exists at the path.
+        InputError: If the file cannot be read in that format.
+    """
+    if not isinstance(to_check, (str, pathlib.PurePath)):
         return to_check
+    method = method.lower()
+    if method not in _FORMATS:
+        raise RuntimeError(f"Method {method} not implemented yet")
+    format_name, read = _FORMATS[method]
+    what = what or format_name
+    file = inputs.require_file(str(to_check), what)
+    try:
+        return read(file)
+    except (OSError, ValueError, KeyError, TypeError, EOFError, pickle.UnpicklingError) as error:
+        kind = inputs.file_kind(file)
+        reason = f"it is {kind}" if kind else _short(error)
+        article = "an" if what[0].lower() in "aeiou" else "a"
+        raise InputError(f"{to_check} could not be read as {article} {what}: {reason}.") from error
+
+
+def _read_h5ad(path: pathlib.Path) -> anndata.AnnData:
+    import anndata as ad
+
+    return ad.read_h5ad(path)
+
+
+def _read_pickle(path: pathlib.Path) -> object:
+    with path.open("rb") as input_file:
+        return pickle.load(input_file)
+
+
+def _read_csv(path: pathlib.Path) -> pd.DataFrame:
+    header = pd.read_csv(path, nrows=0)
+    if len(header.columns) == 1 and "\t" in str(header.columns[0]):
+        raise ValueError("its columns are separated by tabs, not commas")
+    identifiers = {
+        col: str for col in header if "sample_id" in col.lower() or "barcode" in col.lower()
+    }
+    return pd.read_csv(path, sep=",", dtype=identifiers)
+
+
+# What each method of check_if_path_and_open reads, and how.
+_FORMATS: dict[str, tuple[str, Callable[[pathlib.Path], object]]] = {
+    "parquet": ("parquet file", pd.read_parquet),
+    "pickle": ("pickle file", _read_pickle),
+    "pickle_pandas": ("pickled table", pd.read_pickle),
+    "h5ad": ("AnnData count matrix (.h5ad)", _read_h5ad),
+    "csv": ("comma-separated table (.csv)", _read_csv),
+}
+
+
+def _short(error: BaseException) -> str:
+    """The first line of *error*'s message, without a final period."""
+    lines = str(error).strip().splitlines()
+    return (lines[0] if lines else type(error).__name__).rstrip(".")
 
 
 def load_annotations(annotation_path: str | pathlib.Path) -> pd.DataFrame:
@@ -217,16 +259,17 @@ def load_annotations(annotation_path: str | pathlib.Path) -> pd.DataFrame:
         The UTR reference DataFrame, indexed by utr_name.
 
     Raises:
-        RuntimeError: If the file extension is not recognized.
+        InputError: If the file is missing, unreadable, or neither .parquet
+            nor .pkl.
     """
     suffix = pathlib.Path(annotation_path).suffix
     if suffix == ".parquet":
-        return pd.read_parquet(annotation_path)
+        return check_if_path_and_open(annotation_path, "parquet", "UTR reference (.parquet)")
     if suffix == ".pkl":
-        return pd.read_pickle(annotation_path)
-    raise RuntimeError(
-        f"UTR reference {annotation_path} is not a .parquet or .pkl file: use the "
-        "utr_reference_regions.parquet that run -i or prepare-reference-and-map-reads write."
+        return check_if_path_and_open(annotation_path, "pickle_pandas", "UTR reference (.pkl)")
+    raise InputError(
+        f"{annotation_path} is not a UTR reference (.parquet): give the "
+        "intermediate/utr_reference_regions.parquet that run -i or map-reads stored."
     )
 
 

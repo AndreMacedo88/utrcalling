@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 import pysam
 
-from utrcalling.core import provenance
+from utrcalling.core import inputs, provenance
+from utrcalling.core.errors import InputError, SettingsError, listed
 
 if TYPE_CHECKING:
     import anndata
@@ -41,7 +42,7 @@ def open_genome(genome: GenomeFasta) -> Iterator[pysam.FastaFile]:
     if isinstance(genome, pysam.FastaFile):
         yield genome
         return
-    with pysam.FastaFile(str(getattr(genome, "fn", genome))) as fasta:
+    with inputs.open_fasta(str(getattr(genome, "fn", genome))) as fasta:
         yield fasta
 
 
@@ -81,7 +82,7 @@ def site_positions(var: pd.DataFrame, utr_end: str) -> npt.NDArray[np.int64]:
         raise ValueError(f"utr_end {utr_end!r}: expected three_prime or five_prime")
     for column in ("start", "end"):
         if not pd.api.types.is_integer_dtype(var[column]):
-            raise ValueError(
+            raise InputError(
                 "The sites have no genome positions: their UTR coordinates are not "
                 "numbers (gene-level matrices join the coordinates of a gene's UTRs)."
             )
@@ -103,12 +104,12 @@ def positioned_utr_end(adata: anndata.AnnData, utr_end: str | None) -> str:
     record = provenance.recorded(adata)
     utr_end = utr_end or record.get("utr_end")
     if utr_end is None:
-        raise ValueError(
-            "The matrix does not record which end of the UTR its sizes count from "
-            "(it predates utrcalling 5.0.0): give it, three_prime or five_prime."
+        raise InputError(
+            "The matrix does not record which end of the UTR its sizes count from, as "
+            "it predates utrcalling 5.0.0: give it with --utr-end three_prime or five_prime."
         )
     if record.get("summarization_level") == "gene":
-        raise ValueError(
+        raise InputError(
             "Gene-level sites have no genome positions: their sizes are positions "
             "along the gene's joined UTRs. Use a UTR-level matrix (-s utr)."
         )
@@ -144,9 +145,9 @@ def chromosome_names(genome: str | Path, chroms: Iterable[str]) -> dict[str, str
         The genome's name of each chromosome, or None if the genome lacks it.
 
     Raises:
-        ValueError: If the genome has none of them.
+        InputError: If the genome cannot be read, or has none of them.
     """
-    with pysam.FastaFile(str(genome)) as fasta:
+    with inputs.open_fasta(genome) as fasta:
         names = {
             chrom: next(
                 (name for name in (chrom, f"chr{chrom}", chromosome_name(chrom)) if name in fasta),
@@ -155,9 +156,12 @@ def chromosome_names(genome: str | Path, chroms: Iterable[str]) -> dict[str, str
             for chrom in chroms
         }
     if all(name is None for name in names.values()):
-        raise ValueError(
-            "No chromosome of the matrix is in the genome: check that both come "
-            "from the same genome assembly."
+        with inputs.open_fasta(genome) as fasta:
+            references = fasta.references
+        raise InputError(
+            f"{genome} has none of the matrix's chromosomes ({listed(sorted(names))}), with or "
+            f"without chr: it has {listed(references)}. Give the genome of the assembly that "
+            "the reads were aligned to."
         )
     return names
 
@@ -220,7 +224,7 @@ def read_stretches(
     complement = str.maketrans("ACGT", "TGCA")
     names = chromosome_names(genome, sites["chrom"].unique())
     sequences = []
-    with pysam.FastaFile(str(genome)) as fasta:
+    with inputs.open_fasta(genome) as fasta:
         rows = sites[["chrom", "position", "strand"]].itertuples(index=False)
         for (chrom, position, strand), start, stop in zip(rows, starts, stops, strict=True):
             length = int(max(stop - start, 0))
@@ -293,13 +297,13 @@ def site_sequences(
     """
     lengths = [length for length in (upstream, downstream) if length != "utr"]
     if any(length < 0 for length in lengths) or lengths == [0, 0]:
-        raise ValueError(
-            f"upstream {upstream} and downstream {downstream}: read 0 nt or more on "
-            "each side, and 1 or more in all"
+        raise SettingsError(
+            f"--upstream {upstream} and --downstream {downstream}: read 0 nt or more on "
+            "each side, and 1 nt or more in all."
         )
     matrix = provenance.recorded(adata).get("matrix")
     if matrix in provenance.MEASURES:
-        raise ValueError(
+        raise InputError(
             f"This matrix holds {matrix.replace('_', ' ')}: give the count matrix it comes from."
         )
     utr_end = positioned_utr_end(adata, utr_end)

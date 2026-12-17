@@ -8,6 +8,7 @@ import pandas as pd
 import scipy.sparse
 
 from utrcalling.core import provenance, utr_extension
+from utrcalling.core.errors import InputError, SettingsError, listed, missing_columns
 
 
 def site_names(
@@ -256,11 +257,18 @@ def concatenate_adata(
         "umi_error_correction",
         "umi_error_algorithm",
     ):
-        if len({record.get(field) for record in records}) > 1:
-            raise ValueError(f"Incompatible {field} across matrices.")
-    if not pd.Index(np.concatenate([adata.obs_names for adata in adata_list])).is_unique:
-        raise ValueError(
-            "Observation IDs must be unique across matrices. Include the library in each ID."
+        values = {str(record.get(field)) for record in records}
+        if len(values) > 1:
+            raise InputError(
+                f"The matrices differ in {field.replace('_', ' ')} ({listed(sorted(values))}): "
+                "concatenate only matrices of the same kind, counted alike."
+            )
+    names = pd.Index(np.concatenate([adata.obs_names for adata in adata_list]))
+    if not names.is_unique:
+        raise InputError(
+            f"The matrices share cell or sample names ({listed(names[names.duplicated()].unique())}): "
+            "count each experiment with its library in the names, as with -L true and a "
+            "batch per library, so that they stay apart."
         )
     # Check origins before equal names and sizes are allowed to merge.
     rows = pd.concat(
@@ -282,8 +290,9 @@ def concatenate_adata(
             .any()
             .any()
         ):
-            raise ValueError(
-                "Incompatible reference coordinates for the same UTR. Count together on one reference."
+            raise InputError(
+                "The matrices place the same UTRs at different coordinates: they were "
+                "counted on different UTR references. Count them on the same GTF file."
             )
 
     # Build lightweight AnnData wrappers with canonical var_names
@@ -406,8 +415,8 @@ def neighbour_graph(adata: anndata.AnnData, key: str) -> scipy.sparse.csr_matrix
     """
     if key not in adata.obsp:
         known = ", ".join(adata.obsp.keys()) or "none"
-        raise ValueError(
-            f"The matrix has no graph {key!r} in .obsp (it has: {known}). Compute one with "
+        raise InputError(
+            f"The matrix has no graph {key} in .obsp (it has {known}): compute one with "
             "scanpy (sc.pp.neighbors stores obsp['connectivities']) and add it to the matrix."
         )
     return scipy.sparse.csr_matrix(adata.obsp[key], dtype=np.float64)
@@ -438,11 +447,11 @@ def smooth_counts(
             and a column per cell.
     """
     if rounds < 0:
-        raise ValueError(f"rounds {rounds}: smooth 0 or more times")
+        raise SettingsError(f"--smooth-rounds {rounds}: smooth 0 times or more.")
     if graph.shape != (counts.shape[0], counts.shape[0]):
-        raise ValueError(
+        raise InputError(
             f"The graph is {graph.shape[0]} x {graph.shape[1]}: it needs a row and a "
-            f"column per cell ({counts.shape[0]})"
+            f"column per cell ({counts.shape[0]})."
         )
     graph = scipy.sparse.csr_matrix(graph, dtype=np.float64)
     sums = np.asarray(graph.sum(axis=1)).ravel()
@@ -493,7 +502,7 @@ def length_index(
     ranks = measures.site_ranks(var[utr_name_column].astype(str), var["utr_size"])
     multi_site = ~np.isnan(ranks)
     if not multi_site.any():
-        raise ValueError("No UTR has two or more sites: there is no length index to compute.")
+        raise InputError("No UTR has two or more sites: there is no length index to compute.")
     counts = scipy.sparse.csr_matrix(adata.X, dtype=np.float64)[:, multi_site]
     if smooth_graph is not None:
         counts = smooth_counts(counts, neighbour_graph(adata, smooth_graph), smooth_rounds)
@@ -584,17 +593,14 @@ def pseudobulk(
     obs = adata.obs.copy()
     missing = [column for column in [*by, *bins] if column not in obs.columns]
     if missing:
-        raise ValueError(
-            f"No column {', '.join(missing)} in the cell annotations (.obs): it has "
-            f"{', '.join(map(str, obs.columns))}"
-        )
+        raise missing_columns(missing, obs.columns)
     for column, number in bins.items():
         if not pd.api.types.is_numeric_dtype(obs[column]) or pd.api.types.is_bool_dtype(
             obs[column]
         ):
-            raise ValueError(f"Column {column} is not numeric: it cannot be cut into bins")
+            raise InputError(f"Column {column} is not numeric: --bins cannot cut it into bins.")
         if number < 1:
-            raise ValueError(f"{column}:{number}: cut into 1 or more bins")
+            raise SettingsError(f"--bins {column}:{number}: cut it into 1 bin or more.")
         obs[f"{column}_bin"] = _bin_by_quantiles(obs[column], number)
         made = obs[f"{column}_bin"].nunique()
         if made < number:
@@ -613,9 +619,9 @@ def pseudobulk(
     n_cells = np.bincount(unit)
     kept = n_cells >= min_cells
     if not kept.any():
-        raise ValueError(
+        raise SettingsError(
             f"No unit has {min_cells} cells or more (the largest has {n_cells.max()}): "
-            "lower --min-cells, or make larger units"
+            "lower --min-cells, or make larger units."
         )
     if not kept.all():
         module_logger().info(
