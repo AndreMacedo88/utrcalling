@@ -3,6 +3,49 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
+## [Unreleased]
+
+### Changed
+
+- Errors you can fix end with a short message instead of a Python
+  traceback, in every command. Examples are missing or unreadable files,
+  files of another kind, unknown protocols, settings that do not fit, and
+  columns that a matrix lacks. The message names the file or option and
+  says what to do, and the command exits with status 2. A command that
+  writes a log file records the message there too. Any other error is a
+  bug: it keeps its traceback, followed by where to report it, and exits
+  with status 1.
+- `run` and `map-reads` check every BAM file (that it exists, is a BAM file
+  and has an index) before they read the GTF file. They also check that each
+  BAM file shares chromosome names with the GTF before mapping any of them.
+- Files are recognised by their content, not their names. A gzipped GTF or
+  BED file need not end in `.gz`. A BAM, parquet or h5ad file given in place
+  of another kind is named as what it is, as is a GFF3 file given as the
+  GTF file. A genome compressed with gzip rather than bgzip gets the command
+  that fixes it. A tab-separated annotations file is refused with that
+  reason.
+- Malformed GTF rows are reported with their line number and what is wrong
+  with them.
+- When none of a GTF's generic `UTR` rows can be classified for the
+  protocol's end, `run` and `map-reads` now stop with a short message
+  rather than a traceback. The message says why the rows were left out and
+  what the GTF needs.
+- Output folders that do not exist yet are created. Before, `run -o
+  results/counts.h5ad` without `results/` failed at the end, after all the
+  mapping.
+- `-l/--log-level` accepts only debug, info, warning and error, in any case.
+
+For library users: the errors keep their built-in types, such as
+`ValueError`, so existing `except` clauses keep working. They are now
+subclasses of `utrcalling.core.errors.UtrcallingError`. Three of them
+changed type:
+
+- A missing `.obs` column in `qc batches` is now a `ValueError`, not a
+  `KeyError`.
+- `-L true` without a batch column is now a `ValueError`, not a `KeyError`.
+- A UTR reference that is neither .parquet nor .pkl is now a `ValueError`,
+  not a `RuntimeError`.
+
 ## [6.2.0] - 2026-12-16
 
 This release changes only what `run` and `map-reads` report when a GTF
