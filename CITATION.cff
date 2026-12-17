@@ -11,8 +11,8 @@ abstract: >-
 authors:
   - given-names: André
     family-names: Macedo
-version: 6.2.0
-date-released: 2026-12-16
+version: 6.3.0
+date-released: 2026-12-17
 identifiers:
   - type: doi
     value: 10.5281/zenodo.23686176
