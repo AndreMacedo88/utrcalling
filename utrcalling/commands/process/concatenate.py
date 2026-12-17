@@ -26,7 +26,7 @@ def concatenate(
         out_path: Where to write the joined count matrix (.h5ad).
     """
     from utrcalling.core import anndata_processing as ap
-    from utrcalling.core import helpers, provenance, qc
+    from utrcalling.core import helpers, provenance, qc, storage
 
     adata_list = [helpers.check_if_path_and_open(path_, method="h5ad") for path_ in input_paths]
     adata_result = ap.concatenate_adata(adata_list=adata_list)
@@ -43,4 +43,4 @@ def concatenate(
         adata_result.uns[provenance.KEY].pop("mapping_summary", None)
     if models is None:
         adata_result.uns[provenance.KEY].pop("umi_error_model", None)
-    adata_result.write_h5ad(out_path)
+    storage.write_anndata(adata_result, out_path)

@@ -176,3 +176,26 @@ class TestWriteTable(TestStorageBase):
 
 if __name__ == "__main__":
     unittest.main(exit=False, verbosity=2)
+
+
+class TestOutputFolders(TestStorageBase):
+    """Outputs go into folders that do not exist yet: they are made (6.3.0).
+
+    Before, `run -o results/counts.h5ad` without results/ failed at the end,
+    after all the mapping.
+    """
+
+    def test_output_path_makes_the_folders(self):
+        path = storage.output_path(Path(self.tmpdir) / "a" / "b" / "out.tsv")
+        self.assertTrue(path.parent.is_dir())
+        self.assertEqual(path, Path(self.tmpdir) / "a" / "b" / "out.tsv")
+        self.assertEqual(storage.output_path(path), path)  # folders already there
+
+    def test_every_writer_makes_its_folder(self):
+        base = Path(self.tmpdir)
+        storage.write_anndata(ad.AnnData(np.ones((2, 2))), str(base / "h5ad" / "m.h5ad"))
+        storage.write_table(pd.DataFrame({"x": [1]}), str(base / "tsv" / "t.tsv"))
+        storage.write_fasta([("site", "ACGT")], str(base / "fasta" / "s.fa"))
+        self.assertEqual(ad.read_h5ad(base / "h5ad" / "m.h5ad").shape, (2, 2))
+        self.assertEqual(pd.read_csv(base / "tsv" / "t.tsv", sep="\t").x.tolist(), [1])
+        self.assertEqual((base / "fasta" / "s.fa").read_text(), ">site\nACGT\n")

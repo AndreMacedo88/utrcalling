@@ -30,7 +30,7 @@ def rename_sites(
             names. Genes without a name use the Ensembl ID that starts their UTR name.
     """
     from utrcalling.core import anndata_processing as ap
-    from utrcalling.core import helpers, provenance
+    from utrcalling.core import helpers, provenance, storage
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
     adata = ap.generate_utr_site_names_from_gene_name(
@@ -38,4 +38,4 @@ def rename_sites(
     )
 
     provenance.record(adata)
-    adata.write_h5ad(out_path)
+    storage.write_anndata(adata, out_path)

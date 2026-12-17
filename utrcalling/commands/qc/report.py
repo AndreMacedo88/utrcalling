@@ -45,7 +45,7 @@ def report(
     """
     from pathlib import Path
 
-    from utrcalling.core import helpers, qc
+    from utrcalling.core import helpers, qc, storage
 
     rows = {
         Path(path).name: qc.matrix_report(
@@ -54,7 +54,7 @@ def report(
         for path in input_paths
     }
     table = qc.report_table(rows)
-    with Path(out_path).open("w") as out:
+    with storage.output_path(out_path).open("w") as out:
         if multiqc:
             out.write(MULTIQC_HEADER)
         table.to_csv(out, sep="\t")

@@ -21,7 +21,7 @@ def to_fractions(
     import scipy.sparse
 
     from utrcalling.core import anndata_processing as ap
-    from utrcalling.core import helpers, provenance
+    from utrcalling.core import helpers, provenance, storage
 
     counts = helpers.check_if_path_and_open(input_path, method="h5ad")
     adata = ap.counts_to_percentages(adata=counts, utr_name_column=utr_name_column)
@@ -30,4 +30,4 @@ def to_fractions(
     if scipy.sparse.issparse(counts.X):
         adata.X = scipy.sparse.csr_matrix(adata.X)
     provenance.record(adata, source=counts, matrix="fractions")
-    adata.write_h5ad(out_path)
+    storage.write_anndata(adata, out_path)

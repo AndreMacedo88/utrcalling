@@ -138,6 +138,13 @@ def store_peak_calling_results(
     _to_parquet_or_csv(peaks_obs, directory, f"peaks_obs_{merge_method}")
 
 
+def output_path(filename: str | Path) -> Path:
+    """*filename* as a Path, after creating its folder if it does not exist yet."""
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def write_anndata(adata: anndata.AnnData, filename: str) -> None:
     """Write *adata* to an h5ad file.
 
@@ -147,11 +154,12 @@ def write_anndata(adata: anndata.AnnData, filename: str) -> None:
 
     Args:
         adata: The AnnData object to write.
-        filename: Path of the h5ad file.
+        filename: Path of the h5ad file; its folder is created if needed.
 
     Raises:
         TypeError: If the file still cannot be written.
     """
+    output_path(filename)
     try:
         adata.write_h5ad(filename)
     except TypeError:
@@ -173,9 +181,9 @@ def write_table(table: pd.DataFrame, filename: str) -> None:
 
     Args:
         table: The table to write.
-        filename: Path of the text file.
+        filename: Path of the text file; its folder is created if needed.
     """
-    table.to_csv(filename, sep="\t")
+    table.to_csv(output_path(filename), sep="\t")
 
 
 def write_fasta(records: Iterable[tuple[str, str]], filename: str) -> None:
@@ -183,8 +191,8 @@ def write_fasta(records: Iterable[tuple[str, str]], filename: str) -> None:
 
     Args:
         records: (header, sequence) pairs; the header without its ">".
-        filename: Path of the FASTA file.
+        filename: Path of the FASTA file; its folder is created if needed.
     """
-    with Path(filename).open("w") as fasta:
+    with output_path(filename).open("w") as fasta:
         for header, sequence in records:
             fasta.write(f">{header}\n{sequence}\n")

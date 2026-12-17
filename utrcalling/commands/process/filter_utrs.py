@@ -30,7 +30,7 @@ def filter_utrs(
         minimum_molecules: The molecules a UTR needs.
     """
     from utrcalling.core import anndata_processing as ap
-    from utrcalling.core import helpers, provenance, qc
+    from utrcalling.core import helpers, provenance, qc, storage
     from utrcalling.core.module_log import module_logger
 
     adata = helpers.check_if_path_and_open(input_path, method="h5ad")
@@ -42,4 +42,4 @@ def filter_utrs(
         f"{adata_new.n_vars} of {adata.n_vars} sites"
     )
     provenance.record(adata_new, source=adata)
-    adata_new.write_h5ad(out_path)
+    storage.write_anndata(adata_new, out_path)

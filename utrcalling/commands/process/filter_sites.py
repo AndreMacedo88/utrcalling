@@ -41,7 +41,7 @@ def filter_sites(
         groupby: Column of the cell annotations (.obs) whose groups of cells
             each count on their own.
     """
-    from utrcalling.core import helpers, provenance
+    from utrcalling.core import helpers, provenance, storage
     from utrcalling.core import peak_calling_anndata as pc
     from utrcalling.core.module_log import module_logger
 
@@ -53,4 +53,4 @@ def filter_sites(
     module_logger().info(f"Kept {adata_new.n_vars} of {adata.n_vars} sites")
 
     provenance.record(adata_new, source=adata)
-    adata_new.write_h5ad(out_path)
+    storage.write_anndata(adata_new, out_path)

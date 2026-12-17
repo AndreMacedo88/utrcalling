@@ -63,7 +63,7 @@ def call_peaks(
             later ones record it.
     """
     from utrcalling.commands import _optimize
-    from utrcalling.core import helpers, provenance
+    from utrcalling.core import helpers, provenance, storage
     from utrcalling.core import peak_calling_anndata as pc
     from utrcalling.core.peak_calling.settings import OPTIMIZE, setting_label
 
@@ -114,4 +114,4 @@ def call_peaks(
             peak_calling = {"matrix": "peaks", "peak_caller": peak_caller, "kernel": kernel}
         provenance.record(adata_peaks, source=adata, bandwidth=bandwidth, **peak_calling, **choice)
         label = setting_label(bandwidth, kernel, peak_caller) if bandwidth else "bw0"
-        adata_peaks.write_h5ad(f"{out_path}_{label}.h5ad")
+        storage.write_anndata(adata_peaks, f"{out_path}_{label}.h5ad")
