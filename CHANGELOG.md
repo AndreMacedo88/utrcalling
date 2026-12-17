@@ -3,7 +3,10 @@
 All notable changes to utrcalling. Versions follow [semantic versioning](https://semver.org):
 a new major version can change results or require changes to your command lines.
 
-## [Unreleased]
+## [6.3.0] - 2026-12-17
+
+This release changes how errors are reported, not what is counted: counts and
+matrices are identical to 6.2.0's.
 
 ### Changed
 
